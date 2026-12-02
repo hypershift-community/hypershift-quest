@@ -20,24 +20,23 @@ once.
 
 ## Launcher mode (preferred)
 
-`scripts/claude-gamemaster.sh --code ABCD --host-key host-xxxx` launches a
-headless, strictly-permissioned Claude session that runs this skill. In
-launcher mode the environment already holds `GM_SERVER`, `GM_CODE` and
-`GM_HOSTID`, and the only server access is the `scripts/gm` client:
+`scripts/claude-gamemaster.sh --code ABCD --host-key host-xxxx` runs the
+external orchestrator (`scripts/game-master.py`); you do not need to drive
+this skill yourself. The orchestrator polls with `scripts/gm` and, for
+each submission, runs a fresh headless Claude session containing the
+question, the rubric and only that one answer. The grader is asked for
+per-item coverage with a quoted snippet, not a score: the orchestrator
+verifies the quotes and computes the award mechanically. No grader sees
+another player's answer, and no model gets server access.
 
-```bash
-scripts/gm state
-scripts/gm grading
-scripts/gm grade <playerId> <gained> [feedback]
-scripts/gm complete
-scripts/gm next
-```
+`--once` grades a single round, leaves the room at the reveal, and exits.
 
-Prefer `scripts/gm` over raw curl whenever it exists — the launcher's
-permission profile allows nothing else. The curl commands below are the
-manual fallback for interactive sessions.
+## The loop (manual mode)
 
-## The loop
+If you are driving the game yourself — an interactive host session using
+`scripts/gm` or curl — follow the loop below. Prefer `scripts/gm` over raw
+curl whenever it exists. The grading rules are the same ones the
+orchestrator implements in code.
 
 Run this from a checkout of this repo (curl + python3 or jq available):
 

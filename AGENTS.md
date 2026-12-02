@@ -22,8 +22,8 @@ game: same bank, multiplayer rules.
 | `game.go` | Hub/Room/Player, game state machine, SSE, scoring |
 | `web/app.html` | The entire UI — one page, role picked by path (`/`, `/host`, `/board`) |
 | `bank/` | Question YAML (synced from upstream) + `board.yaml` + `local.yaml` (community cards) |
-| `skills/quest-gamemaster/` | Skill for the host's Claude session — the grading engine for open-format rounds |
-| `scripts/` | `sync-bank.sh`, `lint-bank.py`, `smoke.sh`, `gm` (server client), `claude-gamemaster.sh` (launcher) |
+| `skills/quest-gamemaster/` | Grading rules for open-format rounds — implemented by `scripts/game-master.py`, usable manually |
+| `scripts/` | `sync-bank.sh`, `lint-bank.py`, `smoke.sh`, `gm` (server client), `game-master.py` (grading orchestrator), `gm-e2e.py` (orchestrator e2e), `claude-gamemaster.sh` (launcher) |
 
 Deliberate constraints: Go stdlib plus only `BurntSushi/toml` and
 `gopkg.in/yaml.v3`; the web UI is a single vanilla-JS file; no database —
@@ -47,18 +47,24 @@ lobby → question → ┬→ reveal → (host: next) → question … → finis
 
 - **mcq rounds** auto-grade when the deadline expires or everyone has
   answered. **Rubric rounds** (explain, code, scenario) enter the `grading`
-  phase: answer texts are held host-only, and the game master — the host's
-  Claude session — fetches the queue, grades each submission against the
-  rubric, and completes the round, which applies scores, advances tiles and
-  reveals with per-player feedback.
+  phase: answer texts are held host-only, and the game master — the
+  launcher's external orchestrator — fetches the queue, grades each
+  submission in an isolated session, and completes the round, which
+  applies scores, advances tiles and reveals with per-player feedback.
 - **The launcher** (`scripts/claude-gamemaster.sh --code … --host-key …`)
-  runs the game master as a headless Claude session with a strict
-  permission profile: reads scoped to this repo and the configured
-  HyperShift checkout, `scripts/gm` as the only server access, `sleep` for
-  poll pacing — and nothing else. Writes, web access, MCP servers and
-  agents are denied outright. When changing `scripts/gm` or the grading
-  API, keep them in sync: the launcher's allow-list names `scripts/gm`
-  specifically so the session can never grow raw curl.
+  is an external orchestrator (`scripts/game-master.py`). It polls the
+  room through `scripts/gm`; for every submitted answer it runs a fresh
+  headless Claude session that receives the question, the rubric and
+  **only that one answer**. No grader ever sees another player's answer,
+  and no model ever talks to the game server — the orchestrator posts
+  every grade. Each grader returns per-rubric-item coverage with a
+  quoted snippet; the orchestrator verifies the snippet against the
+  answer and computes `base`/`half`/`0` itself, so independent sessions
+  cannot drift across band boundaries. Graders have no tools, or Read
+  access to the configured HyperShift checkout only; shell, writes, web,
+  MCP servers and agents are denied outright. `--once` grades a single
+  round and leaves the room at the reveal. Keep `scripts/gm`, the
+  grading API and the orchestrator in sync.
 - All transitions happen under `Room.mu`; `broadcast()` sends a **full state
   snapshot** to every SSE subscriber (simple and reconnect-friendly — no
   diffing).
@@ -139,14 +145,24 @@ make build   # go build .
 make vet     # go vet
 make fmt     # gofmt -l -w .
 make lint    # scripts/lint-bank.py [HS_ROOT=...] — schema + citation checks
-make smoke   # end-to-end: build, boot, drive a full game round over HTTP,
-             # assert scoring and no answer leakage
+make smoke   # end-to-end: build, boot, drive mcq, open-format and
+             # orchestrated rounds over HTTP; assert scoring, one answer per
+             # grader, evidence-checked awards and no answer leakage
+make gm-e2e  # orchestrator e2e with a deterministic fake grader: isolation,
+             # permissions, adversarial prompts, unanswered players, stale
+             # evidence, timeouts and failure/resume
 make run     # go run .
 ```
 
-Run `make vet fmt lint smoke` before considering any change done — CI runs
-the same set. The smoke test is the safety net for game-engine and UI
-changes; extend it when adding endpoints or phases.
+Run `make vet fmt lint smoke gm-e2e` before considering any change done —
+CI runs the same set. The smoke test is the safety net for game-engine and
+UI changes; `gm-e2e` is the safety net for grading changes. Extend them
+when adding endpoints, phases or grader behavior.
+
+`RUN_REAL_CLAUDE=1 python3 scripts/gm-e2e.py` swaps the fake grader for
+the real `claude` CLI and runs the happy-path and prompt-injection
+scenarios. It needs authentication, costs model calls, and is not part of
+CI.
 
 ## Configuration
 

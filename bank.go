@@ -69,7 +69,7 @@ func LoadBank(path string) ([]Question, Board, string, error) {
 	dir := path
 	if st, err := os.Stat(filepath.Join(path, "skills", "hypershift-quiz", "questions")); err == nil && st.IsDir() {
 		dir = filepath.Join(path, "skills", "hypershift-quiz", "questions")
-	} else if _, err := os.Stat(dir); err != nil {
+	} else if st, err := os.Stat(dir); err != nil {
 		return nil, Board{}, "", fmt.Errorf("bank path %s: %w", path, err)
 	} else if !st.IsDir() {
 		return nil, Board{}, "", fmt.Errorf("bank path %s is not a directory", path)

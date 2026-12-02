@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Thin, permission-friendly client for the HyperShift Quest server.
 #
-# The Claude game-master launcher allows exactly this script (plus reads),
-# so this is the ONLY way the game master talks to the server — no raw
-# curl, no other network access.
+# scripts/game-master.py is the only automated caller (a human can use
+# this by hand too). Keeping every server call behind this script means
+# no grading model ever needs raw curl or any other network path.
 #
 # Configuration comes from the environment:
 #   GM_SERVER  base URL        (default http://localhost:8080)

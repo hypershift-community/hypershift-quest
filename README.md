@@ -75,29 +75,40 @@ scripts/sync-bank.sh /path/to/hs-main && go build .
 
 Multiple-choice rounds grade themselves. The rubric rounds — explain-why,
 code reading, scenario — are graded by a game master: **the host's Claude
-session**. The easiest way to run one:
+session**. Run it with:
 
 ```bash
 scripts/claude-gamemaster.sh --code ABCD --host-key host-xxxx
 ```
 
-(`--server` and `--hs-root` default to the `quest.toml` values.) This
-launches a headless Claude session with the strictest practical permission
-profile: it can read this repo and the configured HyperShift checkout (to
-verify answers against cited sources), and talk to the game server only
-through the `scripts/gm` client. It cannot write anything, fetch the web,
-load MCP servers, spawn agents, or run any other command — each of these
-restrictions is enforced and tested.
+(`--server` and `--hs-root` default to the `quest.toml` values; `--once`
+grades a single round and leaves the room at the reveal.) The launcher is
+an external orchestrator: it polls the room through `scripts/gm`, and for
+every submission runs a fresh headless Claude session that is handed the
+question, the rubric and **only that player's answer**. One answer can
+never influence another's grade, and no model ever talks to the server —
+the orchestrator posts every score itself.
 
-The session follows the [`quest-gamemaster`](skills/quest-gamemaster/SKILL.md)
-skill: it watches for the grading phase, fetches each player's answer with
-the question's rubric, grades by the proven solo-game rules (≥80% of rubric
-items = full credit, 40–79% = half, common mistakes capped at half with the
-correction named), and posts scores with feedback that players see at the
-reveal.
+Each grader returns which `must_cover` items the answer hits and which
+common mistakes it makes, quoting an exact snippet as evidence. The
+orchestrator checks each quote against the answer, then applies the
+proven solo-game bands itself (≥80% of items = full credit, 40–79% =
+half, common mistakes cap at half with the correction named). Because the
+arithmetic is shared, the independent sessions cannot drift across band
+boundaries.
+
+Graders have no tools at all, or read-only access to the configured
+HyperShift checkout to verify a cited source. They cannot write, run
+shell commands, fetch the web, load MCP servers or spawn agents — each of
+these restrictions is enforced and tested.
+
+`make gm-e2e` exercises the orchestrator with a deterministic fake grader
+(isolation, permissions, adversarial prompts, unanswered players, stale
+evidence, timeouts, resume). `RUN_REAL_CLAUDE=1 python3 scripts/gm-e2e.py`
+runs the real-model happy-path and prompt-injection scenarios instead.
 
 Answer texts and rubrics are host-only — the public game state never
-contains them, and the smoke test asserts it.
+contains them, and the smoke and orchestrator e2e tests assert it.
 
 To run an auto-graded-only night instead, set `formats = ["mcq"]` in the
 config.

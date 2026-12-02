@@ -7,6 +7,8 @@
 #   - mcq rounds auto-grade with correct scoring and tile advancement
 #   - open-format rounds enter the grading phase, grade via the
 #     game-master API, and reveal with feedback
+#   - the external game-master orchestrator hands each grader only one
+#     answer, verifies quoted evidence, and computes the award itself
 #   - the host view and grading queue are host-authenticated
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -31,6 +33,52 @@ addr = "127.0.0.1:$PORT"
 formats = ["explain"]
 EOF
 
+# Fake Claude CLI for the orchestrator phase. It records the prompt it was
+# given and emits a result envelope claiming every rubric item is covered,
+# with an exact snippet as evidence (plus a common mistake for the answer
+# marked SMOKE_MISTAKE_ANSWER). The smoke driver then asserts each grader
+# saw exactly one of the two answers.
+mkdir -p "$DIR/bin"
+cat > "$DIR/bin/claude" <<'FAKE'
+#!/usr/bin/env python3
+import json, os, re, sys
+
+args = sys.argv[1:]
+prompt = args[args.index("-p") + 1] if "-p" in args else ""
+
+log = os.environ.get("FAKE_CLAUDE_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(json.dumps({
+            "prompt": prompt,
+            "argv": args,
+            "gm_hostid": os.environ.get("GM_HOSTID"),
+            "gm_server": os.environ.get("GM_SERVER"),
+        }) + "\n")
+
+answer_match = re.search(r"ANSWER-BEGIN-([0-9a-f]+)\n(.*?)\nANSWER-END-\1",
+                        prompt, re.S)
+answer = answer_match.group(2) if answer_match else ""
+rubric_match = re.search(r"RUBRIC-BEGIN\n(.*?)\nRUBRIC-END", prompt, re.S)
+rubric = json.loads(rubric_match.group(1)) if rubric_match else {}
+must = rubric.get("must_cover") or []
+common = rubric.get("common_mistakes") or []
+evidence = answer[:40]
+covered = [{"index": i, "evidence": evidence} for i in range(len(must))] if answer else []
+mistakes = []
+if common and "SMOKE_MISTAKE_ANSWER" in answer:
+    mistakes = [{"index": 0, "evidence": evidence}]
+print(json.dumps({
+    "type": "result", "subtype": "success", "is_error": False,
+    "result": json.dumps({
+        "covered": covered,
+        "mistakes": mistakes,
+        "feedback": "stub grader feedback",
+    }),
+}))
+FAKE
+chmod +x "$DIR/bin/claude"
+
 run_phase () {
   local CFG="$1" SCRIPT="$2"
   "$BIN" -config "$CFG" >/dev/null 2>&1 &
@@ -41,11 +89,13 @@ run_phase () {
   if ! curl -sf "$B/" -o /dev/null; then
     echo "server did not come up"; exit 1
   fi
-  python3 - "$B" "$SCRIPT" <<'PYEOF'
-import json, sys, urllib.request, urllib.error
+  python3 - "$B" "$SCRIPT" "$DIR/bin" "$DIR/prompts.jsonl" <<'PYEOF'
+import json, os, subprocess, sys, urllib.request, urllib.error
 
 B = sys.argv[1]
 MODE = sys.argv[2]
+FAKE_BIN = sys.argv[3]
+PROMPT_LOG = sys.argv[4]
 
 def call(path, body=None):
     if body is None:
@@ -106,7 +156,7 @@ if MODE == "mcq":
     assert st["phase"] == "question" and st["round"] == 1
     print("SMOKE OK (mcq): auto-grade, scoring, tiles, no leak, advance")
 
-else:
+elif MODE == "open":
     assert q["format"] != "mcq", "expected an open-format round"
     SECRET1, SECRET2 = "konnectivity reverse tunnel answer one", "a different take two"
     call(f"/api/rooms/{code}/answer", {"playerId": p1, "text": SECRET1})
@@ -140,6 +190,74 @@ else:
     assert players["Smoke One"]["tile"] >= 2, "full credit must advance the token"
     assert players["Smoke Two"]["tile"] == 0, "half credit must not advance"
     print("SMOKE OK (open): grading phase, rubric queue, grades, feedback reveal")
+
+else:
+    assert q["format"] != "mcq", "expected an open-format round"
+    SECRET1 = "konnectivity reverse tunnel answer one"
+    SECRET2 = "SMOKE_MISTAKE_ANSWER: a different take two"
+    call(f"/api/rooms/{code}/answer", {"playerId": p1, "text": SECRET1})
+    call(f"/api/rooms/{code}/answer", {"playerId": p2, "text": SECRET2})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "grading", st["phase"]
+
+    gq = call(f"/api/rooms/{code}/grading?hostId={host_id}")
+    base = gq["question"]["base"]
+    half = base // 2
+    has_common = bool((gq.get("rubric") or {}).get("common_mistakes"))
+
+    env = dict(os.environ)
+    env["PATH"] = FAKE_BIN + ":" + env.get("PATH", "")
+    env["FAKE_CLAUDE_LOG"] = PROMPT_LOG
+    proc = subprocess.run(
+        ["./scripts/claude-gamemaster.sh", "--code", code,
+         "--host-key", host_id, "--server", B, "--once"],
+        env=env, capture_output=True, text=True, timeout=180)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal", st["phase"]
+    by = {r["name"]: r for r in st["reveal"]["results"]}
+    # Stub covers every item for both. If the round has common mistakes,
+    # the second answer triggers index 0 and the cap makes it half.
+    assert by["Smoke One"]["correct"] and by["Smoke One"]["gained"] >= base, by["Smoke One"]
+    assert "stub grader feedback" in by["Smoke One"]["feedback"]
+    if has_common:
+        assert not by["Smoke Two"]["correct"] and by["Smoke Two"]["gained"] == half, by["Smoke Two"]
+    else:
+        assert by["Smoke Two"]["correct"] and by["Smoke Two"]["gained"] >= base, by["Smoke Two"]
+    players = {p["name"]: p for p in st["players"]}
+    assert players["Smoke One"]["tile"] >= 2, "full credit must advance"
+    assert (players["Smoke Two"]["tile"] == 0) == has_common, \
+        "only the capped (half-credit) answer must stay put"
+
+    records = [json.loads(line) for line in open(PROMPT_LOG) if line.strip()]
+    assert len(records) == 2, f"expected 2 isolated graders, got {len(records)}"
+    prompts = [r["prompt"] for r in records]
+    for record in records:
+        prompt, argv = record["prompt"], record["argv"]
+        assert (SECRET1 in prompt) != (SECRET2 in prompt), \
+            "one grader saw both answers"
+        assert "RUBRIC-BEGIN" in prompt
+        assert "untrusted data" in prompt.lower()
+        # The host key and server address must not reach a grader.
+        assert not record["gm_hostid"], "host key leaked into grader env"
+        assert not record["gm_server"], "server address leaked into grader env"
+        # Permission profile: no MCP, no writes/web/shell/agents.
+        assert "--strict-mcp-config" in argv
+        assert "--output-format" in argv and "json" in argv
+        deny = argv[argv.index("--disallowedTools") + 1]
+        for tool in ("Bash", "Edit", "Write", "WebFetch", "WebSearch",
+                     "Agent", "Task", "Grep", "Glob"):
+            assert tool in deny, f"{tool} is not denied to the grader"
+        if "Read" in deny:
+            assert "--allowedTools" not in argv
+        else:
+            allowed = argv[argv.index("--allowedTools") + 1]
+            assert allowed.startswith("Read("), allowed
+    assert any(SECRET1 in p for p in prompts)
+    assert any(SECRET2 in p for p in prompts)
+    print("SMOKE OK (orchestrator): one answer per grader, "
+          "evidence-checked, deterministic awards")
 PYEOF
   kill $PID 2>/dev/null || true
   wait $PID 2>/dev/null || true
@@ -148,4 +266,5 @@ PYEOF
 
 run_phase "$DIR/mcq.toml" mcq
 run_phase "$DIR/open.toml" open
+run_phase "$DIR/open.toml" orchestrated
 echo "SMOKE OK: all phases"

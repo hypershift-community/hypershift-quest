@@ -1,4 +1,4 @@
-.PHONY: build vet fmt lint smoke run sync-bank
+.PHONY: build vet fmt lint smoke gm-e2e run sync-bank
 
 build:
 	go build .
@@ -17,6 +17,12 @@ lint:
 # End-to-end game round over HTTP, including the no-answer-leak assertion.
 smoke:
 	bash scripts/smoke.sh
+
+# Orchestrator e2e with a deterministic fake grader: isolation, permissions,
+# adversarial prompts, unanswered players, stale evidence, timeouts, resume.
+# RUN_REAL_CLAUDE=1 python3 scripts/gm-e2e.py runs the real-model scenarios.
+gm-e2e:
+	python3 scripts/gm-e2e.py
 
 run:
 	go run .

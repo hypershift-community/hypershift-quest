@@ -1,38 +1,47 @@
 #!/usr/bin/env bash
-# Launch a strictly-permissioned Claude Code session as the HyperShift
-# Quest game master.
+# Launch the HyperShift Quest game master.
 #
-# The session can:
-#   - read this repository and the configured HyperShift checkout
-#     (to verify answers against cited sources)
-#   - run scripts/gm (the only server access) and sleep (poll pacing)
+# This is an external orchestrator. It polls the room through scripts/gm
+# and, for every open-format submission, runs a fresh headless Claude
+# session that sees only that one answer and the rubric. A grader can
+# never see another player's answer, and no model ever talks to the game
+# server: the orchestrator posts every grade itself and computes the
+# score mechanically from the rubric.
 #
-# It cannot: edit or write anything, fetch the web, use MCP servers,
-# spawn agents, or run any other command.
+# Graders have no tools, or read-only access to the configured HyperShift
+# checkout to verify a cited source. Writes, shell access, web access,
+# MCP servers and agents are denied.
 #
 # Usage:
-#   scripts/claude-gamemaster.sh --code ABCD --host-key host-xxxx [--server URL] [--hs-root PATH]
+#   scripts/claude-gamemaster.sh --code ABCD --host-key host-xxxx \
+#       [--server URL] [--hs-root PATH] [--once]
 #
 # --server and --hs-root default to the quest.toml values (addr and
-# bank.path); the bank path is also the source-verification checkout.
+# bank.path); the bank path doubles as the source-verification checkout.
+# Pass --hs-root '' to disable source verification explicitly.
+# --once grades a single round, leaves the room at the reveal, and exits.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO="$PWD"
 
-CODE="" HOSTKEY="" SERVER="" HSROOT=""
+CODE="" HOSTKEY="" SERVER="" HSROOT="" ONCE="" HSROOT_SET=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --code) CODE="$2"; shift 2 ;;
     --host-key) HOSTKEY="$2"; shift 2 ;;
     --server) SERVER="$2"; shift 2 ;;
-    --hs-root) HSROOT="$2"; shift 2 ;;
+    --hs-root) HSROOT="$2"; HSROOT_SET=1; shift 2 ;;
+    --once) ONCE=1; shift ;;
     *) echo "unknown flag $1" >&2; exit 2 ;;
   esac
 done
 [ -n "$CODE" ] && [ -n "$HOSTKEY" ] || {
-  echo "usage: scripts/claude-gamemaster.sh --code ABCD --host-key host-xxxx [--server URL] [--hs-root PATH]" >&2
+  echo "usage: scripts/claude-gamemaster.sh --code ABCD --host-key host-xxxx [--server URL] [--hs-root PATH] [--once]" >&2
   exit 2
 }
+
+command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 2; }
+command -v claude >/dev/null || { echo "claude CLI not found in PATH" >&2; exit 2; }
 
 # Defaults from quest.toml, when present.
 cfg() {
@@ -51,57 +60,22 @@ PY
 if [ -z "$SERVER" ]; then
   ADDR="$(cfg addr)"
   [ -n "$ADDR" ] || ADDR=":8080"
-  SERVER="http://localhost${ADDR}"
+  case "$ADDR" in
+    :*) SERVER="http://localhost$ADDR" ;;
+    0.0.0.0:*) SERVER="http://localhost:${ADDR#0.0.0.0:}" ;;
+    "[::]:"*) SERVER="http://localhost:${ADDR#\[::\]:}" ;;
+    *) SERVER="http://$ADDR" ;;
+  esac
 fi
-if [ -z "$HSROOT" ]; then
+if [ -z "$HSROOT" ] && [ "$HSROOT_SET" -eq 0 ]; then
   HSROOT="$(cfg bank.path)"
 fi
-if [ -n "$HSROOT" ] && [ ! -d "$HSROOT" ]; then
-  echo "hs-root $HSROOT is not a directory" >&2; exit 2
-fi
-
-export GM_SERVER="$SERVER" GM_CODE="$CODE" GM_HOSTID="$HOSTKEY"
-
-# Permission profile. Allowed: reads scoped to the two trees, search,
-# the gm client (relative and absolute spellings), and sleep. Everything
-# else is unapproved and therefore denied in headless mode; writes, web
-# access, MCP and agents are denied explicitly as belt and braces.
-ALLOW="Read(//$REPO/**),Grep,Glob,Bash(scripts/gm:*),Bash(./scripts/gm:*),Bash($REPO/scripts/gm:*),Bash(sleep:*)"
-DENY="WebFetch,WebSearch,Edit,Write,NotebookEdit,Agent,Task"
 if [ -n "$HSROOT" ]; then
-  ALLOW="$ALLOW,Read(//$HSROOT/**)"
+  [ -d "$HSROOT" ] || { echo "hs-root $HSROOT is not a directory" >&2; exit 2; }
+  HSROOT="$(cd "$HSROOT" && pwd)"
 fi
 
-PROMPT="You are the game master for a HyperShift Quest room.
+export GM_SERVER="$SERVER" GM_CODE="$CODE" GM_HOSTID="$HOSTKEY" GM_HS_ROOT="$HSROOT"
+export GM_ONCE="${ONCE:+1}"
 
-Working directory: this repository (read skills/quest-gamemaster/SKILL.md
-first and follow it). Talk to the game server ONLY through the
-scripts/gm client — configuration is already in your environment
-(GM_SERVER, GM_CODE, GM_HOSTID). Invoke it exactly like: scripts/gm state
-(subcommands: state, grading, grade <playerId> <gained> [feedback],
-complete, next). Do not use curl directly.
-
-Loop: poll the state every few seconds (sleep between checks). When the
-phase is \"grading\", fetch the grading queue, grade every submission
-honestly against the rubric (the bands are in the skill), post one grade
-per player with a short feedback line, then complete and advance. When
-the phase is \"finished\", print the podium and stop.
-$(if [ -n "$HSROOT" ]; then
-  echo "You may read the HyperShift repository at $HSROOT to verify an answer against its cited source before deciding a borderline grade."
-else
-  echo "No HyperShift checkout is configured; grade strictly from the rubric."
-fi)
-You have no other tools. Do not attempt anything else."
-
-echo "Launching game master: room $CODE at $SERVER"
-[ -n "$HSROOT" ] && echo "  source verification: $HSROOT"
-echo "  permissions: read-only (repo + hs checkout), scripts/gm, sleep"
-
-ADD_DIR=()
-[ -n "$HSROOT" ] && ADD_DIR=(--add-dir "$HSROOT")
-
-exec claude -p "$PROMPT" \
-  --strict-mcp-config \
-  "${ADD_DIR[@]+"${ADD_DIR[@]}"}" \
-  --allowedTools "$ALLOW" \
-  --disallowedTools "$DENY"
+exec python3 "$REPO/scripts/game-master.py"

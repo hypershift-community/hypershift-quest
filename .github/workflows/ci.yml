@@ -21,3 +21,5 @@ jobs:
         run: python3 scripts/lint-bank.py
       - name: Smoke test (full game round, no-leak assertion)
         run: bash scripts/smoke.sh
+      - name: Game-master orchestrator e2e
+        run: python3 scripts/gm-e2e.py
