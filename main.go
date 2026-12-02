@@ -45,9 +45,10 @@ type Config struct {
 		Path string `toml:"path"`
 	} `toml:"bank"`
 	Game struct {
-		Rounds             int      `toml:"rounds"`               // questions per game; 0 = all
-		SecondsPerQuestion int      `toml:"seconds_per_question"` // timer per question
-		Formats            []string `toml:"formats"`              // deck filter, e.g. ["mcq"]; empty = all
+		Rounds             int            `toml:"rounds"`               // questions per game; 0 = all
+		SecondsPerQuestion int            `toml:"seconds_per_question"` // mcq timer (legacy fallback)
+		SecondsPerFormat   map[string]int `toml:"seconds_per_format"`   // per-format timer overrides
+		Formats            []string       `toml:"formats"`              // deck filter, e.g. ["mcq"]; empty = all
 	} `toml:"game"`
 }
 

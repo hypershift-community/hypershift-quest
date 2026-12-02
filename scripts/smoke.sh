@@ -7,6 +7,10 @@
 #   - mcq rounds auto-grade with correct scoring and tile advancement
 #   - open-format rounds enter the grading phase, grade via the
 #     game-master API, and reveal with feedback
+#   - timers are per format: mcq's legacy knob does not shorten open
+#     formats, and seconds_per_format overrides them
+#   - a timer left over from an early-closed round cannot close the next
+#     round before its own timeout
 #   - the external game-master orchestrator hands each grader only one
 #     answer, verifies quoted evidence, and computes the award itself
 #   - the host view and grading queue are host-authenticated
@@ -30,7 +34,22 @@ EOF
 cat > "$DIR/open.toml" <<EOF
 addr = "127.0.0.1:$PORT"
 [game]
+seconds_per_question = 11
 formats = ["explain"]
+EOF
+cat > "$DIR/seconds.toml" <<EOF
+addr = "127.0.0.1:$PORT"
+[game]
+formats = ["explain"]
+[game.seconds_per_format]
+explain = 7
+EOF
+cat > "$DIR/timer.toml" <<EOF
+addr = "127.0.0.1:$PORT"
+[game]
+rounds = 2
+seconds_per_question = 5
+formats = ["mcq"]
 EOF
 
 # Fake Claude CLI for the orchestrator phase. It records the prompt it was
@@ -90,7 +109,7 @@ run_phase () {
     echo "server did not come up"; exit 1
   fi
   python3 - "$B" "$SCRIPT" "$DIR/bin" "$DIR/prompts.jsonl" <<'PYEOF'
-import json, os, subprocess, sys, urllib.request, urllib.error
+import json, os, subprocess, sys, time, urllib.request, urllib.error
 
 B = sys.argv[1]
 MODE = sys.argv[2]
@@ -107,6 +126,10 @@ def call(path, body=None):
 
 room = call("/api/rooms", {})
 code, host_id = room["code"], room["hostId"]
+# An empty room must marshal its player list as [] (not null): the host UI
+# renders state.players.length before anyone has joined.
+st0 = call(f"/api/rooms/{code}/state")
+assert st0["players"] == [], f"empty room players is {st0['players']!r}"
 p1 = call(f"/api/rooms/{code}/join", {"name": "Smoke One"})["playerId"]
 p2 = call(f"/api/rooms/{code}/join", {"name": "Smoke Two"})["playerId"]
 call(f"/api/rooms/{code}/host/start", {"hostId": host_id})
@@ -129,6 +152,7 @@ for path in (f"/api/rooms/{code}/hostview?hostId=wrong",
 
 if MODE == "mcq":
     assert q["format"] == "mcq" and len(q["options"]) >= 2
+    assert q["seconds"] == 30, q["seconds"]
     hv = call(f"/api/rooms/{code}/hostview?hostId={host_id}")
     assert hv["host"]["correct"], "host view lacks the answer"
     correct_id = next(o["id"] for o in q["options"] if o["text"] == hv["host"]["correct"])
@@ -158,6 +182,8 @@ if MODE == "mcq":
 
 elif MODE == "open":
     assert q["format"] != "mcq", "expected an open-format round"
+    # The explain default (120) beats seconds_per_question=11.
+    assert q["seconds"] == 120, q["seconds"]
     SECRET1, SECRET2 = "konnectivity reverse tunnel answer one", "a different take two"
     call(f"/api/rooms/{code}/answer", {"playerId": p1, "text": SECRET1})
     call(f"/api/rooms/{code}/answer", {"playerId": p2, "text": SECRET2})
@@ -190,6 +216,40 @@ elif MODE == "open":
     assert players["Smoke One"]["tile"] >= 2, "full credit must advance the token"
     assert players["Smoke Two"]["tile"] == 0, "half credit must not advance"
     print("SMOKE OK (open): grading phase, rubric queue, grades, feedback reveal")
+
+elif MODE == "seconds":
+    assert q["format"] == "explain", q["format"]
+    assert q["seconds"] == 7, q["seconds"]
+    print("SMOKE OK (seconds): [game.seconds_per_format] override")
+
+elif MODE == "timer":
+    assert q["format"] == "mcq", q["format"]
+    r1_deadline = st["deadlineMs"] / 1000.0
+    hv = call(f"/api/rooms/{code}/hostview?hostId={host_id}")
+    correct_id = next(o["id"] for o in q["options"]
+                      if o["text"] == hv["host"]["correct"])
+    wrong_id = next(o["id"] for o in q["options"] if o["id"] != correct_id)
+    call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionId": correct_id})
+    call(f"/api/rooms/{code}/answer", {"playerId": p2, "optionId": wrong_id})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal", st["phase"]
+
+    # Start round 2 well before round 1's original deadline, then wait
+    # until just after that deadline but before round 2's own. A stale
+    # round-1 timer must not close round 2.
+    time.sleep(1.0)
+    call(f"/api/rooms/{code}/host/next", {"hostId": host_id})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question", st["phase"]
+    r2_deadline = st["deadlineMs"] / 1000.0
+    assert r2_deadline - r1_deadline > 0.5, (r1_deadline, r2_deadline)
+    wait = r1_deadline + 0.25 - time.time()
+    if wait > 0:
+        time.sleep(wait)
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question", \
+        "a stale round timer closed the next round"
+    print("SMOKE OK (timer): stale round timer cannot close the next round")
 
 else:
     assert q["format"] != "mcq", "expected an open-format round"
@@ -266,5 +326,7 @@ PYEOF
 
 run_phase "$DIR/mcq.toml" mcq
 run_phase "$DIR/open.toml" open
+run_phase "$DIR/seconds.toml" seconds
+run_phase "$DIR/timer.toml" timer
 run_phase "$DIR/open.toml" orchestrated
 echo "SMOKE OK: all phases"

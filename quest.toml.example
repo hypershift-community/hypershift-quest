@@ -17,10 +17,20 @@ path = ""
 [game]
 # Questions per game (0 = all), shuffled.
 rounds = 15
-# Seconds per question.
+# MCQ answering window in seconds. Open formats have their own defaults —
+# explain 120, code 180, scenario 150 — and ignore this legacy knob.
+# Override any format (including mcq) with [game.seconds_per_format].
 seconds_per_question = 30
 # Optional deck format filter, e.g. ["mcq"] for an auto-graded-only
 # night. Empty means all formats: mcq rounds auto-grade, and the rubric
 # formats (explain, code, scenario) wait in a grading phase for the game
 # master — the host's Claude session, see skills/quest-gamemaster.
 formats = []
+
+# Per-format answering windows; a value here wins over both the defaults
+# and seconds_per_question. Uncomment and adjust:
+# [game.seconds_per_format]
+# mcq = 30
+# explain = 120
+# code = 180
+# scenario = 150

@@ -342,6 +342,33 @@ func (r *Room) start() error {
 	return nil
 }
 
+// defaultSecondsPerFormat are the answering windows when the config does
+// not override them. Typing an explain/code/scenario answer needs far
+// more time than picking an mcq option.
+var defaultSecondsPerFormat = map[string]int{
+	"mcq":      30,
+	"explain":  120,
+	"code":     180,
+	"scenario": 150,
+}
+
+// questionSeconds returns the answering window for a question format. A
+// per-format override wins; otherwise mcq uses seconds_per_question (the
+// legacy single-timer knob), the open formats use their defaults, and
+// unknown formats fall back to seconds_per_question.
+func (c Config) questionSeconds(format string) int {
+	if n := c.Game.SecondsPerFormat[format]; n > 0 {
+		return n
+	}
+	if n := defaultSecondsPerFormat[format]; n > 0 && format != "mcq" {
+		return n
+	}
+	if c.Game.SecondsPerQuestion > 0 {
+		return c.Game.SecondsPerQuestion
+	}
+	return defaultSecondsPerFormat["mcq"]
+}
+
 func (r *Room) beginRoundLocked() {
 	q := r.deck[r.round]
 	if q.Format == "mcq" {
@@ -358,12 +385,19 @@ func (r *Room) beginRoundLocked() {
 	}
 	r.reveal = nil
 	r.phase = "question"
-	r.deadline = time.Now().Add(time.Duration(r.cfg.Game.SecondsPerQuestion) * time.Second)
+	seconds := r.cfg.questionSeconds(q.Format)
+	r.deadline = time.Now().Add(time.Duration(seconds) * time.Second)
 	r.broadcast()
-	time.AfterFunc(time.Until(r.deadline), func() {
+	// A question that closes early (everyone answered) leaves this timer
+	// pending. Bind it to its round and deadline so a stale timer cannot
+	// end a later round before that round's own timeout.
+	round := r.round
+	deadline := r.deadline
+	time.AfterFunc(time.Until(deadline), func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if r.phase == "question" && r.round < len(r.deck) {
+		if r.phase == "question" && r.round == round &&
+			!time.Now().Before(r.deadline) {
 			r.finishQuestionLocked()
 		}
 	})
@@ -442,7 +476,7 @@ func (r *Room) evaluateLocked() {
 			break
 		}
 	}
-	total := float64(r.cfg.Game.SecondsPerQuestion)
+	total := float64(r.cfg.questionSeconds(q.Format))
 	remaining := time.Until(r.deadline).Seconds()
 	if remaining < 0 {
 		remaining = 0
@@ -452,7 +486,8 @@ func (r *Room) evaluateLocked() {
 		frac = remaining / total
 	}
 
-	rev := &revealInfo{Format: "mcq", CorrectID: correctID, Why: q.Why, Source: q.Source}
+	rev := &revealInfo{Format: "mcq", CorrectID: correctID, Why: q.Why, Source: q.Source,
+		Results: make([]playerResult, 0, len(r.order))}
 	for _, id := range r.order {
 		p := r.players[id]
 		res := playerResult{Name: p.Name}
@@ -521,7 +556,7 @@ func (r *Room) gradingQueue(hostID string) (any, error) {
 		"why":    q.Why,
 		"source": q.Source,
 	}
-	var subs []submission
+	var subs = make([]submission, 0, len(r.order))
 	for _, id := range r.order {
 		p := r.players[id]
 		subs = append(subs, submission{
@@ -581,7 +616,8 @@ func (r *Room) completeGrading(hostID string) error {
 func (r *Room) completeGradingLocked() {
 	q := r.deck[r.round]
 	base := q.Depth * 10
-	rev := &revealInfo{Format: q.Format, CorrectID: -1, Why: q.Why, Source: q.Source}
+	rev := &revealInfo{Format: q.Format, CorrectID: -1, Why: q.Why, Source: q.Source,
+		Results: make([]playerResult, 0, len(r.order))}
 	for _, id := range r.order {
 		p := r.players[id]
 		res := playerResult{Name: p.Name, Feedback: p.gradeFeedback}
@@ -712,6 +748,7 @@ func (r *Room) stateLocked() map[string]any {
 		Round:      r.round,
 		TotalRound: len(r.deck),
 		Winner:     r.winner,
+		Players:    make([]wirePlayer, 0, len(r.order)),
 		Board:      r.board,
 	}
 	for _, id := range r.order {
@@ -724,7 +761,7 @@ func (r *Room) stateLocked() map[string]any {
 	}
 	if r.phase == "question" || r.phase == "grading" || r.phase == "reveal" {
 		q := r.deck[r.round]
-		wq := &wireQuestion{Topic: q.Topic, Depth: q.Depth, Format: q.Format, Text: q.Question, Seconds: r.cfg.Game.SecondsPerQuestion}
+		wq := &wireQuestion{Topic: q.Topic, Depth: q.Depth, Format: q.Format, Text: q.Question, Seconds: r.cfg.questionSeconds(q.Format)}
 		for _, orig := range r.optionOrder {
 			wq.Options = append(wq.Options, struct {
 				ID   int    `json:"id"`
