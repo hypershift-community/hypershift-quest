@@ -23,7 +23,7 @@ game: same bank, multiplayer rules.
 | `web/app.html` | The entire UI — one page, role picked by path (`/`, `/host`, `/board`) |
 | `bank/` | Question YAML (synced from upstream) + `board.yaml` + `local.yaml` (community cards) |
 | `skills/quest-gamemaster/` | Grading rules for open-format rounds — implemented by `scripts/game-master.py`, usable manually |
-| `scripts/` | `sync-bank.sh`, `lint-bank.py`, `smoke.sh`, `gm` (server client), `game-master.py` (grading orchestrator), `gm-e2e.py` (orchestrator e2e), `claude-gamemaster.sh` (launcher) |
+| `scripts/` | `sync-bank.sh`, `lint-bank.py`, `smoke.sh`, `gm` (server client), `game-master.py` (grading orchestrator), `gm-e2e.py` (orchestrator e2e), `ui-smoke.py` (browser smoke), `claude-gamemaster.sh` (launcher) |
 
 Deliberate constraints: Go stdlib plus only `BurntSushi/toml` and
 `gopkg.in/yaml.v3`; the web UI is a single vanilla-JS file; no database —
@@ -63,7 +63,9 @@ lobby → question → ┬→ reveal → (host: next) → question … → finis
   cannot drift across band boundaries. Graders have no tools, or Read
   access to the configured HyperShift checkout only; shell, writes, web,
   MCP servers and agents are denied outright. `--once` grades a single
-  round and leaves the room at the reveal. Keep `scripts/gm`, the
+  round and leaves the room at the reveal. In both modes the orchestrator
+  **never advances**: it completes the round, leaves the reveal up, and
+  the host advances from the host console. Keep `scripts/gm`, the
   grading API and the orchestrator in sync.
 - All transitions happen under `Room.mu`; `broadcast()` sends a **full state
   snapshot** to every SSE subscriber (simple and reconnect-friendly — no
@@ -78,9 +80,10 @@ Scoring (tuning knobs, in `evaluateLocked` and `completeGradingLocked`):
 `depth × 10` base; mcq adds up to `+50%` speed bonus (fraction of time
 remaining) — open rounds deliberately have no speed bonus, typing speed is
 not the game; streak bonus `2 × streak` capped at 10. **Full credit**
-(gained ≥ base) advances the token 2 tiles (3 on a 🔥 streak of 3+); half
-credit scores points only. First token to 24 wins, else best position after
-the deck runs out.
+(gained ≥ base) advances the token 2 tiles (3 on a 🔥 streak of 3+); partial
+credit scores points only. Open-format points are proportional to the
+rubric items covered (rounded), and any common mistake caps them at half.
+First token to 24 wins, else best position after the deck runs out.
 
 The deck is shuffled and sized by `[game].rounds`; `[game].formats` filters
 it (e.g. `["mcq"]` for an auto-graded-only night — empty means all formats,
@@ -120,7 +123,8 @@ Authoring rules, inherited from the upstream skill and enforced by review:
   reasoning, invariants and debugging ladders are depth 3+.
 - All four formats play: `mcq` auto-grades; `explain`, `code` and
   `scenario` are graded by the game master against `rubric.must_cover`
-  (see `skills/quest-gamemaster/SKILL.md` for the grading bands).
+  (see `skills/quest-gamemaster/SKILL.md` for the proportional credit
+  rules and the common-mistake cap).
 
 ### Where cards live
 
@@ -149,15 +153,19 @@ make smoke   # end-to-end: build, boot, drive mcq, open-format and
              # orchestrated rounds over HTTP; assert scoring, one answer per
              # grader, evidence-checked awards and no answer leakage
 make gm-e2e  # orchestrator e2e with a deterministic fake grader: isolation,
-             # permissions, adversarial prompts, unanswered players, stale
-             # evidence, timeouts and failure/resume
+             # permissions, proportional awards, adversarial prompts,
+             # unanswered players, stale evidence, timeouts, failure/resume
+make ui-smoke # headless-Chrome browser smoke: empty-room host console,
+             # player join and /board?code (skips when Chrome is absent)
 make run     # go run .
 ```
 
-Run `make vet fmt lint smoke gm-e2e` before considering any change done —
-CI runs the same set. The smoke test is the safety net for game-engine and
-UI changes; `gm-e2e` is the safety net for grading changes. Extend them
-when adding endpoints, phases or grader behavior.
+Run `make vet fmt lint smoke gm-e2e ui-smoke` before considering any
+change done — CI runs the same set (the UI smoke skips itself when Chrome
+is unavailable). The smoke test is the safety net for game-engine and UI
+changes; `gm-e2e` is the safety net for grading changes; `ui-smoke`
+exercises the actual page in a browser. Extend them when adding
+endpoints, phases, grader behavior or UI flows.
 
 `RUN_REAL_CLAUDE=1 python3 scripts/gm-e2e.py` swaps the fake grader for
 the real `claude` CLI and runs the happy-path and prompt-injection
@@ -171,13 +179,23 @@ CI.
 itself and loads the bank live — the server then quizzes whatever branch is
 checked out there. Empty means the embedded bank.
 
+Timers are per format. `[game].seconds_per_question` sets the mcq window
+(30s default) and is the fallback for unknown formats; the open formats
+default to explain 120s, code 180s, scenario 150s and ignore that legacy
+knob. `[game.seconds_per_format]` overrides any format, and
+`Config.questionSeconds` in `game.go` is the single source of truth for
+the deadline, the wire `seconds` field and the mcq speed bonus.
+
 ## Web UI conventions
 
 One file, `web/app.html`: dark theme with CSS custom properties on `:root`,
 category colors as `--arch`/`--net`/… classes, roles picked from
 `location.pathname`, SSE with full-state re-render on every event,
-`localStorage` for player/host identity. Keep it one file until that
-genuinely hurts; no framework, no build step.
+`localStorage` for player/host identity. `/board` takes its room code from
+`?code=…` (the host console shows the link). On reload the UI resumes the
+stored room, and clears the stored identity when the server no longer has
+it. Keep it one file until that genuinely hurts; no framework, no build
+step.
 
 ## Roadmap
 

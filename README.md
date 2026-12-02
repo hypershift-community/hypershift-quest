@@ -24,8 +24,10 @@ Then, on the company network:
 - **Host:** open `http://<host>:8080/host`, create a room, share the code.
 - **Players:** open `http://<host>:8080/` on a phone or laptop, enter the
   room code and a name.
-- **Big screen (optional):** open `http://<host>:8080/board` — the shared
-  24-tile board with every player's token and the live leaderboard.
+- **Big screen (optional):** open
+  `http://<host>:8080/board?code=ABCD` (the host console shows the exact
+  link) — the shared 24-tile board with every player's token and the live
+  leaderboard.
 
 No accounts, no database, no infrastructure — one process, in-memory
 state, everything stays on your network.
@@ -36,7 +38,9 @@ see [The game master](#the-game-master-grading-with-the-hosts-claude-session).
 
 ## How the game works
 
-- Everyone gets the **same question** each round, with a countdown.
+- Everyone gets the **same question** each round, with a countdown:
+  30s for mcq, and 120s / 180s / 150s for explain / code / scenario by
+  default (all configurable per format).
 - Answer faster for more points: `depth × 10` base, up to `+50%` speed
   bonus, plus a streak bonus (🔥 3+ correct in a row also advances you an
   extra tile).
@@ -67,13 +71,24 @@ current with:
 scripts/sync-bank.sh /path/to/hs-main && go build .
 ```
 
+Timers are per format. `seconds_per_question` sets the mcq window (30s
+by default) and is the fallback for unknown formats; the open formats
+default to explain 120s, code 180s, scenario 150s. Override any format
+under `[game.seconds_per_format]`:
+
+```toml
+[game.seconds_per_format]
+explain = 90
+code = 240
+```
+
 ## Views
 
 | Path | Who | What |
 |------|-----|------|
 | `/` | players | join, answer, personal results |
 | `/host` | game master | room code, roster, start/next/end, answer preview |
-| `/board` | big screen | all tokens on the quest board + leaderboard + question |
+| `/board?code=ABCD` | big screen | all tokens on the quest board + leaderboard + question |
 
 ## The game master: grading with the host's Claude session
 
@@ -95,8 +110,9 @@ In the default mode the orchestrator grades rubric rounds until the game
 ends. `--once` grades a single round, leaves the room at the reveal, and
 exits. Optional tuning: `GM_GRADING_CONCURRENCY` (default 4),
 `GM_GRADE_TIMEOUT` (180 seconds), `GM_POLL_SECONDS` (3), and `GM_MODEL`.
-After a graded round the orchestrator advances automatically; after a
-multiple-choice reveal, advance from the host console as usual.
+After every round — multiple-choice or rubric — the reveal stays on
+screen. The **host advances** from the host console when everyone has
+read it, and the orchestrator picks up the next grading phase after that.
 
 The launcher is an external orchestrator: it polls the room through
 `scripts/gm`, and for every submission runs a fresh headless Claude
@@ -106,11 +122,12 @@ ever talks to the server — the orchestrator posts every score itself.
 
 Each grader returns which `must_cover` items the answer hits and which
 common mistakes it makes, quoting an exact snippet as evidence. The
-orchestrator checks each quote against the answer, then applies the
-proven solo-game bands itself (≥80% of items = full credit, 40–79% =
-half, common mistakes cap at half with the correction named). Because the
-arithmetic is shared, the independent sessions cannot drift across band
-boundaries.
+orchestrator checks each quote against the answer, then computes the
+award itself: proportional to the items covered (rounded), with any
+common mistake capping the award at half and the correction named. Full
+coverage advances the token; partial coverage scores points only.
+Because the arithmetic is shared, the independent sessions cannot drift
+across boundaries.
 
 Graders have no tools at all, or read-only access to the configured
 HyperShift checkout to verify a cited source. They cannot write, run
@@ -118,9 +135,10 @@ shell commands, fetch the web, load MCP servers or spawn agents — each of
 these restrictions is enforced and tested.
 
 `make gm-e2e` exercises the orchestrator with a deterministic fake grader
-(isolation, permissions, adversarial prompts, unanswered players, stale
-evidence, timeouts, resume). `RUN_REAL_CLAUDE=1 python3 scripts/gm-e2e.py`
-runs the real-model happy-path and prompt-injection scenarios instead.
+(isolation, permissions, proportional awards, adversarial prompts,
+unanswered players, stale evidence, timeouts, resume).
+`RUN_REAL_CLAUDE=1 python3 scripts/gm-e2e.py` runs the real-model
+happy-path and prompt-injection scenarios instead.
 
 Answer texts and rubrics are host-only — the public game state never
 contains them, and the smoke and orchestrator e2e tests assert it.
@@ -154,14 +172,16 @@ never-leak-answers rule, the question schema and authoring conventions,
 and the roadmap. Before considering a change done:
 
 ```bash
-make vet fmt lint smoke gm-e2e
+make vet fmt lint smoke gm-e2e ui-smoke
 ```
 
 `make smoke` drives the game engine and UI over HTTP; `make gm-e2e`
 exercises the grading orchestrator with a deterministic fake grader
-(isolation, permissions, adversarial prompts, timeouts, resume).
-`.github/workflows/ci.yml` runs the same set on every push and pull
-request.
+(isolation, permissions, proportional awards, timeouts, resume);
+`make ui-smoke` drives the empty-room host create flow, a player join and
+`/board?code` in headless Chrome, and skips itself when Chrome/Chromium is
+not installed. `.github/workflows/ci.yml` runs the same set on every push
+and pull request.
 
 `RUN_REAL_CLAUDE=1 python3 scripts/gm-e2e.py` swaps in the real `claude`
 CLI for the happy-path and prompt-injection scenarios. It needs
