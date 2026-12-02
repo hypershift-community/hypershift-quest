@@ -23,7 +23,7 @@ game: same bank, multiplayer rules.
 | `web/app.html` | The entire UI — one page, role picked by path (`/`, `/host`, `/board`) |
 | `bank/` | Question YAML (synced from upstream) + `board.yaml` + `local.yaml` (community cards) |
 | `skills/quest-gamemaster/` | Skill for the host's Claude session — the grading engine for open-format rounds |
-| `scripts/` | `sync-bank.sh`, `lint-bank.py`, `smoke.sh` |
+| `scripts/` | `sync-bank.sh`, `lint-bank.py`, `smoke.sh`, `gm` (server client), `claude-gamemaster.sh` (launcher) |
 
 Deliberate constraints: Go stdlib plus only `BurntSushi/toml` and
 `gopkg.in/yaml.v3`; the web UI is a single vanilla-JS file; no database —
@@ -48,11 +48,17 @@ lobby → question → ┬→ reveal → (host: next) → question … → finis
 - **mcq rounds** auto-grade when the deadline expires or everyone has
   answered. **Rubric rounds** (explain, code, scenario) enter the `grading`
   phase: answer texts are held host-only, and the game master — the host's
-  Claude session running `skills/quest-gamemaster` — fetches the queue
-  (`GET /api/rooms/{code}/grading?hostId=…`), grades each submission against
-  the rubric (`POST /api/rooms/{code}/grade`), and completes the round
-  (`POST /api/rooms/{code}/complete-grading`), which applies scores, advances
-  tiles and reveals with per-player feedback.
+  Claude session — fetches the queue, grades each submission against the
+  rubric, and completes the round, which applies scores, advances tiles and
+  reveals with per-player feedback.
+- **The launcher** (`scripts/claude-gamemaster.sh --code … --host-key …`)
+  runs the game master as a headless Claude session with a strict
+  permission profile: reads scoped to this repo and the configured
+  HyperShift checkout, `scripts/gm` as the only server access, `sleep` for
+  poll pacing — and nothing else. Writes, web access, MCP servers and
+  agents are denied outright. When changing `scripts/gm` or the grading
+  API, keep them in sync: the launcher's allow-list names `scripts/gm`
+  specifically so the session can never grow raw curl.
 - All transitions happen under `Room.mu`; `broadcast()` sends a **full state
   snapshot** to every SSE subscriber (simple and reconnect-friendly — no
   diffing).

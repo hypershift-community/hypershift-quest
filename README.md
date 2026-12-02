@@ -75,13 +75,26 @@ scripts/sync-bank.sh /path/to/hs-main && go build .
 
 Multiple-choice rounds grade themselves. The rubric rounds — explain-why,
 code reading, scenario — are graded by a game master: **the host's Claude
-session**, using the [`quest-gamemaster`](skills/quest-gamemaster/SKILL.md)
-skill. The host console shows a game-master key; give the room code and that
-key to Claude and ask it to run the game. Claude watches for the grading
-phase, fetches each player's answer with the question's rubric, grades by
-the proven solo-game rules (≥80% of rubric items = full credit, 40–79% =
-half, common mistakes capped at half with the correction named), and posts
-scores with feedback that players see at the reveal.
+session**. The easiest way to run one:
+
+```bash
+scripts/claude-gamemaster.sh --code ABCD --host-key host-xxxx
+```
+
+(`--server` and `--hs-root` default to the `quest.toml` values.) This
+launches a headless Claude session with the strictest practical permission
+profile: it can read this repo and the configured HyperShift checkout (to
+verify answers against cited sources), and talk to the game server only
+through the `scripts/gm` client. It cannot write anything, fetch the web,
+load MCP servers, spawn agents, or run any other command — each of these
+restrictions is enforced and tested.
+
+The session follows the [`quest-gamemaster`](skills/quest-gamemaster/SKILL.md)
+skill: it watches for the grading phase, fetches each player's answer with
+the question's rubric, grades by the proven solo-game rules (≥80% of rubric
+items = full credit, 40–79% = half, common mistakes capped at half with the
+correction named), and posts scores with feedback that players see at the
+reveal.
 
 Answer texts and rubrics are host-only — the public game state never
 contains them, and the smoke test asserts it.

@@ -18,6 +18,25 @@ once.
 - The room code (4 characters, shown on the host console)
 - The game-master key (the `host-…` id shown on the host console)
 
+## Launcher mode (preferred)
+
+`scripts/claude-gamemaster.sh --code ABCD --host-key host-xxxx` launches a
+headless, strictly-permissioned Claude session that runs this skill. In
+launcher mode the environment already holds `GM_SERVER`, `GM_CODE` and
+`GM_HOSTID`, and the only server access is the `scripts/gm` client:
+
+```bash
+scripts/gm state
+scripts/gm grading
+scripts/gm grade <playerId> <gained> [feedback]
+scripts/gm complete
+scripts/gm next
+```
+
+Prefer `scripts/gm` over raw curl whenever it exists — the launcher's
+permission profile allows nothing else. The curl commands below are the
+manual fallback for interactive sessions.
+
 ## The loop
 
 Run this from a checkout of this repo (curl + python3 or jq available):

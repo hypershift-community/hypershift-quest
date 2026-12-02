@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Thin, permission-friendly client for the HyperShift Quest server.
+#
+# The Claude game-master launcher allows exactly this script (plus reads),
+# so this is the ONLY way the game master talks to the server — no raw
+# curl, no other network access.
+#
+# Configuration comes from the environment:
+#   GM_SERVER  base URL        (default http://localhost:8080)
+#   GM_CODE    room code       (required)
+#   GM_HOSTID  game-master key (required)
+#
+# Usage:
+#   scripts/gm state
+#   scripts/gm grading
+#   scripts/gm grade <playerId> <gained> [feedback]
+#   scripts/gm complete
+#   scripts/gm next
+set -euo pipefail
+
+SERVER="${GM_SERVER:-http://localhost:8080}"
+CODE="${GM_CODE:?GM_CODE is not set}"
+HOSTID="${GM_HOSTID:?GM_HOSTID is not set}"
+
+cmd="${1:-}"
+[ $# -gt 0 ] && shift || true
+
+json_post() {
+  curl -sf -X POST "$SERVER/api/rooms/$CODE/$1" \
+    -H 'Content-Type: application/json' -d "$2"
+}
+
+case "$cmd" in
+  state)
+    curl -sf "$SERVER/api/rooms/$CODE/state"
+    ;;
+  grading)
+    curl -sf "$SERVER/api/rooms/$CODE/grading?hostId=$HOSTID"
+    ;;
+  grade)
+    pid="${1:?usage: gm grade <playerId> <gained> [feedback]}"
+    gained="${2:?usage: gm grade <playerId> <gained> [feedback]}"
+    feedback="${3:-}"
+    payload=$(python3 - "$HOSTID" "$pid" "$gained" "$feedback" <<'PY'
+import json, sys
+print(json.dumps({
+    "hostId": sys.argv[1],
+    "playerId": sys.argv[2],
+    "gained": int(sys.argv[3]),
+    "feedback": sys.argv[4],
+}))
+PY
+)
+    json_post grade "$payload"
+    ;;
+  complete)
+    json_post complete-grading "{\"hostId\":\"$HOSTID\"}"
+    ;;
+  next)
+    json_post host/next "{\"hostId\":\"$HOSTID\"}"
+    ;;
+  *)
+    echo "usage: gm state|grading|grade <playerId> <gained> [feedback]|complete|next" >&2
+    exit 2
+    ;;
+esac
