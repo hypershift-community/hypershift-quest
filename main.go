@@ -48,6 +48,7 @@ type Config struct {
 		Rounds             int            `toml:"rounds"`               // questions per game; 0 = all
 		SecondsPerQuestion int            `toml:"seconds_per_question"` // mcq timer (legacy fallback)
 		SecondsPerFormat   map[string]int `toml:"seconds_per_format"`   // per-format timer overrides
+		IntroSeconds       int            `toml:"intro_seconds"`        // format intro before the timer; 0 = off
 		Formats            []string       `toml:"formats"`              // deck filter, e.g. ["mcq"]; empty = all
 	} `toml:"game"`
 }
@@ -57,6 +58,7 @@ func defaultConfig() Config {
 	c.Addr = ":8080"
 	c.Game.Rounds = 15
 	c.Game.SecondsPerQuestion = 30
+	c.Game.IntroSeconds = 2
 	return c
 }
 
@@ -74,6 +76,9 @@ func loadConfig(path string) (Config, error) {
 	}
 	if c.Game.SecondsPerQuestion <= 0 {
 		c.Game.SecondsPerQuestion = 30
+	}
+	if c.Game.IntroSeconds < 0 {
+		c.Game.IntroSeconds = 0
 	}
 	return c, nil
 }

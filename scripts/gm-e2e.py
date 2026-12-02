@@ -189,7 +189,7 @@ def start_server():
         fh.write(
             'addr = "127.0.0.1:%d"\n'
             '[bank]\npath = "%s"\n'
-            '[game]\nrounds = 1\nformats = ["explain"]\n'
+            '[game]\nrounds = 1\nintro_seconds = 0\nformats = ["explain"]\n'
             '[game.seconds_per_format]\nexplain = 5\n' % (port, bank_dir)
         )
 

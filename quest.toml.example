@@ -17,6 +17,9 @@ path = ""
 [game]
 # Questions per game (0 = all), shuffled.
 rounds = 15
+# Seconds of format intro before the answering window; 0 disables it.
+# The intro does not consume the per-question answer time.
+intro_seconds = 2
 # MCQ answering window in seconds. Open formats have their own defaults —
 # explain 120, code 180, scenario 150 — and ignore this legacy knob.
 # Override any format (including mcq) with [game.seconds_per_format].

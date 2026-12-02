@@ -11,6 +11,7 @@
 #     formats, and seconds_per_format overrides them
 #   - a timer left over from an early-closed round cannot close the next
 #     round before its own timeout
+#   - the format intro rejects answers until it ends
 #   - the external game-master orchestrator hands each grader only one
 #     answer, verifies quoted evidence, and computes the award itself
 #   - the host view and grading queue are host-authenticated
@@ -29,17 +30,20 @@ sleep 0.5
 cat > "$DIR/mcq.toml" <<EOF
 addr = "127.0.0.1:$PORT"
 [game]
+intro_seconds = 0
 formats = ["mcq"]
 EOF
 cat > "$DIR/open.toml" <<EOF
 addr = "127.0.0.1:$PORT"
 [game]
+intro_seconds = 0
 seconds_per_question = 11
 formats = ["explain"]
 EOF
 cat > "$DIR/seconds.toml" <<EOF
 addr = "127.0.0.1:$PORT"
 [game]
+intro_seconds = 0
 formats = ["explain"]
 [game.seconds_per_format]
 explain = 7
@@ -47,8 +51,15 @@ EOF
 cat > "$DIR/timer.toml" <<EOF
 addr = "127.0.0.1:$PORT"
 [game]
+intro_seconds = 0
 rounds = 2
 seconds_per_question = 5
+formats = ["mcq"]
+EOF
+cat > "$DIR/intro.toml" <<EOF
+addr = "127.0.0.1:$PORT"
+[game]
+intro_seconds = 5
 formats = ["mcq"]
 EOF
 
@@ -251,6 +262,20 @@ elif MODE == "timer":
         "a stale round timer closed the next round"
     print("SMOKE OK (timer): stale round timer cannot close the next round")
 
+elif MODE == "intro":
+    assert st["phase"] == "question", st["phase"]
+    assert st.get("introUntilMs", 0) > time.time() * 1000, st
+    accepted = True
+    try:
+        call(f"/api/rooms/{code}/answer",
+             {"playerId": p1, "optionId": q["options"][0]["id"]})
+    except urllib.error.HTTPError as exc:
+        accepted = False
+        body = exc.read().decode("utf-8", "replace")
+        assert "not live" in body, body
+    assert not accepted, "answer accepted during the format intro"
+    print("SMOKE OK (intro): answers wait for the format intro")
+
 else:
     assert q["format"] != "mcq", "expected an open-format round"
     SECRET1 = "konnectivity reverse tunnel answer one"
@@ -328,5 +353,6 @@ run_phase "$DIR/mcq.toml" mcq
 run_phase "$DIR/open.toml" open
 run_phase "$DIR/seconds.toml" seconds
 run_phase "$DIR/timer.toml" timer
+run_phase "$DIR/intro.toml" intro
 run_phase "$DIR/open.toml" orchestrated
 echo "SMOKE OK: all phases"

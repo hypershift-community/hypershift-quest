@@ -6,7 +6,7 @@ Drives the real web/app.html in headless Chrome/Chromium through two flows:
   * create an empty room and render the host console. This is the
     regression test for the server sending "players": null, which made
     the host view throw before its first render.
-  * join a room as a player and render the lobby.
+  * join a room, start the game and render the question intro.
   * open /board?code=... and render the board with its players.
 
 The app is served from a local proxy that also forwards /api to the Go
@@ -81,6 +81,7 @@ BOARD_DRIVER = DRIVER_HEAD + """
 
 PLAYER_DRIVER = DRIVER_HEAD + """
       const code = new URLSearchParams(location.search).get("code") || "";
+      const host = new URLSearchParams(location.search).get("host") || "";
       const codeInput = document.getElementById("code");
       const nameInput = document.getElementById("name");
       if (!codeInput || !nameInput) return mark(false, "join inputs missing");
@@ -88,11 +89,22 @@ PLAYER_DRIVER = DRIVER_HEAD + """
       nameInput.value = "Player One";
       document.getElementById("go").click();
       await new Promise(r => setTimeout(r, 1500));
-      const text = document.getElementById("app").innerText || "";
+      let text = document.getElementById("app").innerText || "";
       if (!text.includes("Waiting in the lobby"))
         return mark(false, "lobby missing: " + text.slice(0, 120));
       if (!text.includes("1 player(s)"))
         return mark(false, "joined player missing: " + text.slice(0, 120));
+
+      await api(`/api/rooms/${code}/host/start`, { hostId: host });
+      state = await api(`/api/rooms/${code}/state`);
+      render();
+      text = document.getElementById("app").innerText || "";
+      const labels = ["MULTIPLE CHOICE", "EXPLAIN WHY", "CODE READING",
+                      "SCENARIO"];
+      if (!text.includes("Get ready") || !labels.some(l => text.includes(l)))
+        return mark(false, "format intro missing: " + text.slice(0, 140));
+      if (document.querySelector(".opt") || document.getElementById("ans"))
+        return mark(false, "answer controls visible during intro");
       return mark(true, code);
     } catch (e) { return mark(false, String(e)); }
   })();
@@ -126,7 +138,8 @@ def start_server():
     global GO_PROC, GO_LOG
     config = os.path.join(WORK, "quest.toml")
     with open(config, "w") as fh:
-        fh.write('addr = "127.0.0.1:%d"\n' % GO_PORT)
+        fh.write('addr = "127.0.0.1:%d"\n[game]\nintro_seconds = 30\n'
+                 % GO_PORT)
     binary = os.path.join(WORK, "quest-ui-smoke")
     subprocess.run(["go", "build", "-o", binary, "."], cwd=REPO, check=True)
     GO_LOG = open(os.path.join(WORK, "server.log"), "w")
@@ -272,15 +285,17 @@ def main():
         print("  - create empty room, render host console ...", flush=True)
         expect_ui_ok(dump_dom(chrome, base + "/host"), "host create")
 
-        room = api("/api/rooms", {})
-        print("  - player join renders lobby ...", flush=True)
+        player_room = api("/api/rooms", {})
+        print("  - player join and question intro ...", flush=True)
         expect_ui_ok(
-            dump_dom(chrome, base + "/?code=" + room["code"]), "player join")
+            dump_dom(chrome, base + "/?code=" + player_room["code"] +
+                     "&host=" + player_room["hostId"]), "player join")
 
-        api("/api/rooms/%s/join" % room["code"], {"name": "Board Tester"})
+        board_room = api("/api/rooms", {})
+        api("/api/rooms/%s/join" % board_room["code"], {"name": "Board Tester"})
         print("  - board with ?code renders players ...", flush=True)
         expect_ui_ok(
-            dump_dom(chrome, base + "/board?code=" + room["code"]),
+            dump_dom(chrome, base + "/board?code=" + board_room["code"]),
             "board")
 
         print("UI SMOKE OK: 3 scenarios (headless Chrome)")

@@ -69,6 +69,21 @@
     font-weight: 800; display: flex; align-items: center; justify-content: center;
     color: #0d1117; border: 2px solid rgba(255,255,255,.25); }
 
+  /* question intro */
+  .intro { display: flex; flex-direction: column; align-items: center;
+    justify-content: center; text-align: center; gap: 12px; min-height: 260px; }
+  .intro .fmt { font-size: 38px; font-weight: 800; letter-spacing: .08em;
+    color: var(--gold); animation: intro-pop .5s ease-out; }
+  .intro .bar { width: min(420px, 80%); height: 6px; background: var(--panel2);
+    border-radius: 3px; overflow: hidden; }
+  .intro .bar > div { height: 100%; background: var(--gold);
+    animation: intro-bar var(--intro, 2s) linear forwards; }
+  @keyframes intro-pop {
+    from { opacity: 0; transform: scale(.85) translateY(14px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes intro-bar { from { width: 100%; } to { width: 0; } }
+
   /* question */
   .qhead { display: flex; justify-content: space-between; align-items: center;
     gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
@@ -100,8 +115,9 @@ const ROLE = location.pathname === "/host" ? "host"
            : location.pathname === "/board" ? "board" : "player";
 const LS = { player: "quest." + ROLE + ".player", code: "quest." + ROLE + ".code", host: "quest.host.host" };
 const CATS = ["architecture","networking","control-plane","data-plane","lifecycle","kubevirt"];
+const FORMAT_LABELS = { mcq: "MULTIPLE CHOICE", explain: "EXPLAIN WHY", code: "CODE READING", scenario: "SCENARIO" };
 const TOKEN_COLORS = ["#58a6ff","#3fb950","#bc8cff","#f0883e","#39c5cf","#ff7b72","#e3b341","#7ee787","#79c0ff","#ffa657"];
-let state = null, hostView = null, es = null, timerInt = null;
+let state = null, hostView = null, es = null, timerInt = null, introInt = null;
 
 const el = (html) => { const d = document.createElement("div"); d.innerHTML = html.trim(); return d.firstChild; };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -194,6 +210,7 @@ async function pollHostView() {
 
 function render() {
   if (timerInt) { clearInterval(timerInt); timerInt = null; }
+  if (introInt) { clearTimeout(introInt); introInt = null; }
   const app = document.getElementById("app");
   app.innerHTML = "";
   if (ROLE === "player" && !store.get(LS.player)) return playerJoinScreen();
@@ -214,6 +231,38 @@ function render() {
 
 function header(sub) {
   return `<h1><span class="die">🎲</span> HyperShift Quest</h1><p class="sub">${sub}</p>`;
+}
+
+/* ---------------- question intro ---------------- */
+
+function introActive() {
+  return !!(state && state.phase === "question" && state.introUntilMs &&
+            state.introUntilMs > Date.now());
+}
+
+function introCard() {
+  const q = state.question || {};
+  const label = FORMAT_LABELS[q.format] || String(q.format || "QUESTION").toUpperCase();
+  const topic = q.topic || "";
+  const left = Math.max(0.1, (state.introUntilMs - Date.now()) / 1000);
+  return `<div class="card intro" style="--intro:${left}s">
+    ${topic ? `<span class="chip cat-${esc(topic)}">${esc(topic)}</span>` : ""}
+    <div class="fmt">${esc(label)}</div>
+    <p class="muted">Get ready — the question is next.</p>
+    <div class="bar"><div></div></div>
+  </div>`;
+}
+
+function scheduleIntro() {
+  if (!introActive()) return;
+  const wait = Math.max(0, state.introUntilMs - Date.now()) + 30;
+  if (introInt) clearTimeout(introInt);
+  introInt = setTimeout(() => { introInt = null; render(); }, wait);
+}
+
+function showIntro(container) {
+  container.appendChild(el(introCard()));
+  scheduleIntro();
 }
 
 function leaderboard() {
@@ -318,25 +367,29 @@ function renderPlayer(app) {
     main.appendChild(el(`<div class="card"><p>Waiting in the lobby…</p>
       <p class="muted">The host starts the game when everyone is in. ${state.players.length} player(s) so far.</p></div>`));
   } else if (state.phase === "question" || state.phase === "grading" || state.phase === "reveal") {
-    main.appendChild(el(questionBlock(state.phase === "question")));
-    startTimer();
-    main.querySelectorAll(".opt").forEach(btn => {
-      btn.onclick = async () => {
+    if (state.phase === "question" && introActive()) {
+      showIntro(main);
+    } else {
+      main.appendChild(el(questionBlock(state.phase === "question")));
+      startTimer();
+      main.querySelectorAll(".opt").forEach(btn => {
+        btn.onclick = async () => {
+          try {
+            await api(`/api/rooms/${state.code}/answer`, { playerId: store.get(LS.player), optionId: +btn.dataset.id });
+            btn.style.outline = "2px solid var(--gold)";
+          } catch (e) { /* already answered, timed out, … */ }
+        };
+      });
+      const send = main.querySelector("#send");
+      if (send) send.onclick = async () => {
+        const t = main.querySelector("#ans").value.trim();
+        if (!t) return;
         try {
-          await api(`/api/rooms/${state.code}/answer`, { playerId: store.get(LS.player), optionId: +btn.dataset.id });
-          btn.style.outline = "2px solid var(--gold)";
-        } catch (e) { /* already answered, timed out, … */ }
+          await api(`/api/rooms/${state.code}/answer`, { playerId: store.get(LS.player), text: t });
+          send.disabled = true; send.textContent = "Answer locked in ✓";
+        } catch (e) { /* already answered or timed out */ }
       };
-    });
-    const send = main.querySelector("#send");
-    if (send) send.onclick = async () => {
-      const t = main.querySelector("#ans").value.trim();
-      if (!t) return;
-      try {
-        await api(`/api/rooms/${state.code}/answer`, { playerId: store.get(LS.player), text: t });
-        send.disabled = true; send.textContent = "Answer locked in ✓";
-      } catch (e) { /* already answered or timed out */ }
-    };
+    }
     if (state.phase === "grading") {
       main.appendChild(el(`<div class="card"><p>Answers are in — the game master is grading…</p></div>`));
     }
@@ -375,12 +428,16 @@ function renderHost(app) {
       <p class="muted">Big screen: <b>${esc(location.origin + "/board?code=" + state.code)}</b></p>
       <p class="muted">${state.players.length} player(s) in the lobby.</p></div>`));
   } else if (state.phase === "question" || state.phase === "reveal") {
-    main.appendChild(el(questionBlock(false)));
-    startTimer();
-    if (hostView && hostView.host) {
-      main.appendChild(el(`<div class="card"><b>Answer (host only):</b>
-        <p style="margin-top:6px">${esc(hostView.host.correct)}</p>
-        <div class="why"><p>${esc(hostView.host.why)}</p><p class="src">source: ${esc(hostView.host.source)}</p></div></div>`));
+    if (state.phase === "question" && introActive()) {
+      showIntro(main);
+    } else {
+      main.appendChild(el(questionBlock(false)));
+      startTimer();
+      if (hostView && hostView.host) {
+        main.appendChild(el(`<div class="card"><b>Answer (host only):</b>
+          <p style="margin-top:6px">${esc(hostView.host.correct)}</p>
+          <div class="why"><p>${esc(hostView.host.why)}</p><p class="src">source: ${esc(hostView.host.source)}</p></div></div>`));
+      }
     }
   } else if (state.phase === "finished") {
     main.appendChild(el(finishCard()));
@@ -416,8 +473,13 @@ function renderBoard(app) {
     </div></div>`);
   app.appendChild(shell);
   if (state.question) {
-    shell.querySelector("#qslot").appendChild(el(questionBlock(false)));
-    startTimer();
+    const slot = shell.querySelector("#qslot");
+    if (state.phase === "question" && introActive()) {
+      showIntro(slot);
+    } else {
+      slot.appendChild(el(questionBlock(false)));
+      startTimer();
+    }
   }
 }
 

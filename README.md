@@ -38,9 +38,10 @@ see [The game master](#the-game-master-grading-with-the-hosts-claude-session).
 
 ## How the game works
 
-- Everyone gets the **same question** each round, with a countdown:
-  30s for mcq, and 120s / 180s / 150s for explain / code / scenario by
-  default (all configurable per format).
+- Everyone gets the **same question** each round, preceded by a short
+  format intro (2s by default), then a countdown: 30s for mcq, and 120s /
+  180s / 150s for explain / code / scenario by default (all configurable
+  per format).
 - Answer faster for more points: `depth × 10` base, up to `+50%` speed
   bonus, plus a streak bonus (🔥 3+ correct in a row also advances you an
   extra tile).
@@ -73,8 +74,10 @@ scripts/sync-bank.sh /path/to/hs-main && go build .
 
 Timers are per format. `seconds_per_question` sets the mcq window (30s
 by default) and is the fallback for unknown formats; the open formats
-default to explain 120s, code 180s, scenario 150s. Override any format
-under `[game.seconds_per_format]`:
+default to explain 120s, code 180s, scenario 150s. `intro_seconds`
+(default 2, 0 disables) shows the format intro before each question
+without consuming answer time. Override any format under
+`[game.seconds_per_format]`:
 
 ```toml
 [game.seconds_per_format]

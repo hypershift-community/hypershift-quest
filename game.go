@@ -231,6 +231,7 @@ type Room struct {
 	phase        string   // lobby | question | grading | reveal | finished
 	deck         []Question
 	round        int // index into deck
+	introUntil   time.Time
 	deadline     time.Time
 	optionOrder  []int // display order -> original option index
 	reveal       *revealInfo
@@ -386,7 +387,13 @@ func (r *Room) beginRoundLocked() {
 	r.reveal = nil
 	r.phase = "question"
 	seconds := r.cfg.questionSeconds(q.Format)
-	r.deadline = time.Now().Add(time.Duration(seconds) * time.Second)
+	start := time.Now()
+	r.introUntil = time.Time{}
+	if r.cfg.Game.IntroSeconds > 0 {
+		r.introUntil = start.Add(time.Duration(r.cfg.Game.IntroSeconds) * time.Second)
+		start = r.introUntil
+	}
+	r.deadline = start.Add(time.Duration(seconds) * time.Second)
 	r.broadcast()
 	// A question that closes early (everyone answered) leaves this timer
 	// pending. Bind it to its round and deadline so a stale timer cannot
@@ -409,6 +416,9 @@ func (r *Room) answer(playerID string, optionID int, text string) error {
 	r.touch()
 	if r.phase != "question" {
 		return fmt.Errorf("no question is live")
+	}
+	if !r.introUntil.IsZero() && time.Now().Before(r.introUntil) {
+		return fmt.Errorf("question is not live yet")
 	}
 	p, ok := r.players[playerID]
 	if !ok {
@@ -723,16 +733,17 @@ type wirePlayer struct {
 }
 
 type wireState struct {
-	Code       string        `json:"code"`
-	Phase      string        `json:"phase"`
-	Round      int           `json:"round"`
-	TotalRound int           `json:"totalRounds"`
-	DeadlineMS int64         `json:"deadlineMs"`
-	Winner     string        `json:"winner,omitempty"`
-	Players    []wirePlayer  `json:"players"`
-	Question   *wireQuestion `json:"question"`
-	Reveal     *revealInfo   `json:"reveal,omitempty"`
-	Board      Board         `json:"board"`
+	Code         string        `json:"code"`
+	Phase        string        `json:"phase"`
+	Round        int           `json:"round"`
+	TotalRound   int           `json:"totalRounds"`
+	DeadlineMS   int64         `json:"deadlineMs"`
+	IntroUntilMS int64         `json:"introUntilMs,omitempty"`
+	Winner       string        `json:"winner,omitempty"`
+	Players      []wirePlayer  `json:"players"`
+	Question     *wireQuestion `json:"question"`
+	Reveal       *revealInfo   `json:"reveal,omitempty"`
+	Board        Board         `json:"board"`
 }
 
 func (r *Room) publicState() map[string]any {
@@ -770,6 +781,9 @@ func (r *Room) stateLocked() map[string]any {
 		}
 		st.Question = wq
 		st.DeadlineMS = r.deadline.UnixMilli()
+		if r.phase == "question" && !r.introUntil.IsZero() {
+			st.IntroUntilMS = r.introUntil.UnixMilli()
+		}
 		if r.phase == "reveal" {
 			st.Reveal = r.reveal
 		}

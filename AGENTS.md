@@ -182,9 +182,12 @@ checked out there. Empty means the embedded bank.
 Timers are per format. `[game].seconds_per_question` sets the mcq window
 (30s default) and is the fallback for unknown formats; the open formats
 default to explain 120s, code 180s, scenario 150s and ignore that legacy
-knob. `[game.seconds_per_format]` overrides any format, and
-`Config.questionSeconds` in `game.go` is the single source of truth for
-the deadline, the wire `seconds` field and the mcq speed bonus.
+knob. `[game].intro_seconds` (default 2, 0 disables) shows a format
+intro before each question; the answering deadline starts after it, so
+the intro never consumes answer time. `[game.seconds_per_format]`
+overrides any format, and `Config.questionSeconds` in `game.go` is the
+single source of truth for the deadline, the wire `seconds` field and
+the mcq speed bonus.
 
 ## Web UI conventions
 
