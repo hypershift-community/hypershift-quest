@@ -23,3 +23,5 @@ jobs:
         run: bash scripts/smoke.sh
       - name: Game-master orchestrator e2e
         run: python3 scripts/gm-e2e.py
+      - name: UI smoke (headless Chrome; skips if not installed)
+        run: python3 scripts/ui-smoke.py

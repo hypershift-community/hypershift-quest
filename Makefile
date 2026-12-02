@@ -1,4 +1,4 @@
-.PHONY: build vet fmt lint smoke gm-e2e run sync-bank
+.PHONY: build vet fmt lint smoke gm-e2e ui-smoke run sync-bank
 
 build:
 	go build .
@@ -19,10 +19,16 @@ smoke:
 	bash scripts/smoke.sh
 
 # Orchestrator e2e with a deterministic fake grader: isolation, permissions,
-# adversarial prompts, unanswered players, stale evidence, timeouts, resume.
+# proportional awards, adversarial prompts, unanswered players, stale
+# evidence, timeouts and failure/resume.
 # RUN_REAL_CLAUDE=1 python3 scripts/gm-e2e.py runs the real-model scenarios.
 gm-e2e:
 	python3 scripts/gm-e2e.py
+
+# Browser smoke in headless Chrome: empty-room host console, player join
+# and /board?code. Skips automatically when Chrome/Chromium is not installed.
+ui-smoke:
+	python3 scripts/ui-smoke.py
 
 run:
 	go run .

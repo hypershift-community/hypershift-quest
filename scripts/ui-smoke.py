@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Browser smoke test for the single-page UI.
+
+Drives the real web/app.html in headless Chrome/Chromium through two flows:
+
+  * create an empty room and render the host console. This is the
+    regression test for the server sending "players": null, which made
+    the host view throw before its first render.
+  * join a room as a player and render the lobby.
+  * open /board?code=... and render the board with its players.
+
+The app is served from a local proxy that also forwards /api to the Go
+server and answers /events with the current state snapshot. Chrome is
+optional: if neither google-chrome nor chromium is available the test
+prints a skip message and exits 0.
+"""
+
+import http.server
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+with open(os.path.join(REPO, "web", "app.html")) as fh:
+    APP_HTML = fh.read()
+
+DRIVER_HEAD = """<script>
+(() => {
+  let fatal = "";
+  window.addEventListener("error", e => { fatal = e.message || String(e); });
+  window.addEventListener("unhandledrejection",
+    e => { fatal = String(e.reason); });
+  const mark = (ok, msg) => {
+    const p = document.createElement("pre");
+    p.id = "ui-result";
+    p.textContent = (ok ? "UI-OK " : "UI-ERR ") + msg +
+      (fatal ? " [javascript error: " + fatal + "]" : "");
+    document.body.appendChild(p);
+  };
+  (async () => {
+    try {
+"""
+
+HOST_DRIVER = DRIVER_HEAD + """
+      const button = document.getElementById("create");
+      if (!button) return mark(false, "no create button");
+      button.click();
+      await new Promise(r => setTimeout(r, 1500));
+      const code = localStorage.getItem("quest.host.code") || "";
+      const text = document.getElementById("app").innerText || "";
+      if (!code) return mark(false, "room not created");
+      if (!text.includes("game-master key") || !text.includes(code))
+        return mark(false, "host console missing: " + text.slice(0, 120));
+      return mark(true, code);
+    } catch (e) { return mark(false, String(e)); }
+  })();
+})();
+</script>"""
+
+BOARD_DRIVER = DRIVER_HEAD + """
+      await new Promise(r => setTimeout(r, 1500));
+      const code = new URLSearchParams(location.search).get("code") || "";
+      const text = document.getElementById("app").innerText || "";
+      if (!code || !text.includes(code))
+        return mark(false, "board missing room: " + text.slice(0, 120));
+      if (!text.includes("Board Tester"))
+        return mark(false, "board missing player: " + text.slice(0, 120));
+      return mark(true, code);
+    } catch (e) { return mark(false, String(e)); }
+  })();
+})();
+</script>"""
+
+PLAYER_DRIVER = DRIVER_HEAD + """
+      const code = new URLSearchParams(location.search).get("code") || "";
+      const codeInput = document.getElementById("code");
+      const nameInput = document.getElementById("name");
+      if (!codeInput || !nameInput) return mark(false, "join inputs missing");
+      codeInput.value = code;
+      nameInput.value = "Player One";
+      document.getElementById("go").click();
+      await new Promise(r => setTimeout(r, 1500));
+      const text = document.getElementById("app").innerText || "";
+      if (!text.includes("Waiting in the lobby"))
+        return mark(false, "lobby missing: " + text.slice(0, 120));
+      if (!text.includes("1 player(s)"))
+        return mark(false, "joined player missing: " + text.slice(0, 120));
+      return mark(true, code);
+    } catch (e) { return mark(false, String(e)); }
+  })();
+})();
+</script>"""
+
+WORK = None
+GO_PORT = None
+UI_PORT = None
+GO_PROC = None
+GO_LOG = None
+
+
+def free_port():
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def api(path, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"Content-Type": "application/json"} if body is not None else {}
+    req = urllib.request.Request(
+        "http://127.0.0.1:%d%s" % (GO_PORT, path), data=data, headers=headers)
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read())
+
+
+def start_server():
+    global GO_PROC, GO_LOG
+    config = os.path.join(WORK, "quest.toml")
+    with open(config, "w") as fh:
+        fh.write('addr = "127.0.0.1:%d"\n' % GO_PORT)
+    binary = os.path.join(WORK, "quest-ui-smoke")
+    subprocess.run(["go", "build", "-o", binary, "."], cwd=REPO, check=True)
+    GO_LOG = open(os.path.join(WORK, "server.log"), "w")
+    GO_PROC = subprocess.Popen(
+        [binary, "-config", config], cwd=REPO,
+        stdout=GO_LOG, stderr=subprocess.STDOUT)
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        if GO_PROC.poll() is not None:
+            raise RuntimeError("server exited during startup")
+        try:
+            with urllib.request.urlopen(
+                    "http://127.0.0.1:%d/" % GO_PORT, timeout=1) as resp:
+                resp.read()
+            return
+        except Exception:
+            time.sleep(0.1)
+    raise RuntimeError("server did not start")
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.route()
+
+    def do_POST(self):
+        self.route()
+
+    def route(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path.startswith("/api/"):
+            if parsed.path.endswith("/events"):
+                self.serve_snapshot(parsed.path.split("/")[-2])
+            else:
+                self.proxy()
+            return
+        if parsed.path in ("/host", "/board", "/"):
+            driver = HOST_DRIVER if parsed.path == "/host" else (
+                BOARD_DRIVER if parsed.path == "/board" else PLAYER_DRIVER)
+            body = APP_HTML.replace("</body>", driver + "</body>", 1).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def serve_snapshot(self, code):
+        """One SSE message with the current state; EventSource reconnects."""
+        try:
+            with urllib.request.urlopen(
+                    "http://127.0.0.1:%d/api/rooms/%s/state" % (
+                        GO_PORT, urllib.parse.quote(code)), timeout=5) as resp:
+                data = resp.read()
+        except Exception:
+            self.send_response(404)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(b"data: " + data + b"\n\n")
+        self.wfile.flush()
+        self.close_connection = True
+
+    def proxy(self):
+        data = None
+        if self.command == "POST":
+            data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        headers = {}
+        if self.headers.get("Content-Type"):
+            headers["Content-Type"] = self.headers["Content-Type"]
+        req = urllib.request.Request(
+            "http://127.0.0.1:%d%s" % (GO_PORT, self.path),
+            data=data, headers=headers, method=self.command)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                body = resp.read()
+                status = resp.status
+        except urllib.error.HTTPError as exc:
+            body = exc.read()
+            status = exc.code
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def find_chrome():
+    for name in ("google-chrome", "google-chrome-stable",
+                 "chromium", "chromium-browser"):
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+def dump_dom(chrome, url):
+    profile = tempfile.mkdtemp(dir=WORK)
+    try:
+        proc = subprocess.run(
+            [chrome, "--headless=new", "--disable-gpu", "--no-sandbox",
+             "--user-data-dir=" + profile, "--virtual-time-budget=6000",
+             "--dump-dom", url],
+            capture_output=True, text=True, timeout=60)
+        return proc
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
+
+
+def expect_ui_ok(proc, scenario):
+    # Chrome can crash on teardown in some headless environments after it
+    # has already printed the DOM, so the DOM is authoritative.
+    if "UI-OK" in proc.stdout:
+        return
+    detail = proc.stdout[-3000:] + proc.stderr[-1000:]
+    raise AssertionError(
+        "%s: UI did not report success (rc %s)\n%s" % (
+            scenario, proc.returncode, detail))
+
+
+def main():
+    global WORK, GO_PORT, UI_PORT
+    chrome = find_chrome()
+    if not chrome:
+        print("UI smoke skipped: no google-chrome or chromium in PATH")
+        return 0
+    WORK = tempfile.mkdtemp(prefix="quest-ui-smoke-")
+    GO_PORT, UI_PORT = free_port(), free_port()
+    ui = None
+    try:
+        start_server()
+        ui = http.server.ThreadingHTTPServer(("127.0.0.1", UI_PORT), Handler)
+        threading.Thread(target=ui.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:%d" % UI_PORT
+
+        print("  - create empty room, render host console ...", flush=True)
+        expect_ui_ok(dump_dom(chrome, base + "/host"), "host create")
+
+        room = api("/api/rooms", {})
+        print("  - player join renders lobby ...", flush=True)
+        expect_ui_ok(
+            dump_dom(chrome, base + "/?code=" + room["code"]), "player join")
+
+        api("/api/rooms/%s/join" % room["code"], {"name": "Board Tester"})
+        print("  - board with ?code renders players ...", flush=True)
+        expect_ui_ok(
+            dump_dom(chrome, base + "/board?code=" + room["code"]),
+            "board")
+
+        print("UI SMOKE OK: 3 scenarios (headless Chrome)")
+        return 0
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        if GO_LOG is not None:
+            log = os.path.join(WORK, "server.log")
+            if os.path.exists(log):
+                print("\n--- server log (tail) ---", file=sys.stderr)
+                print(open(log).read()[-3000:], file=sys.stderr)
+        return 1
+    finally:
+        if ui is not None:
+            ui.shutdown()
+        if GO_PROC is not None and GO_PROC.poll() is None:
+            GO_PROC.terminate()
+            try:
+                GO_PROC.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                GO_PROC.kill()
+        if GO_LOG is not None:
+            GO_LOG.close()
+        shutil.rmtree(WORK, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

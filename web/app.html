@@ -136,9 +136,14 @@ function playerJoinScreen(err) {
       <div class="error">${esc(err || "")}</div>
       <button class="primary" id="go" style="width:100%">Join</button>
     </div>`));
+  const codeInput = document.getElementById("code");
+  const nameInput = document.getElementById("name");
   const go = async () => {
     try {
-      const res = await api(`/api/rooms/${code.value.trim().toUpperCase()}/join`, { name: name.value.trim() });
+      const room = codeInput.value.trim().toUpperCase();
+      const who = nameInput.value.trim();
+      if (!room || !who) { playerJoinScreen("Room code and name are required."); return; }
+      const res = await api(`/api/rooms/${room}/join`, { name: who });
       store.set(LS.player, res.playerId); store.set(LS.code, res.code);
       connect(res.code);
     } catch (e) { playerJoinScreen(e.message); }
@@ -193,7 +198,14 @@ function render() {
   app.innerHTML = "";
   if (ROLE === "player" && !store.get(LS.player)) return playerJoinScreen();
   if (ROLE === "host" && !store.get(LS.host)) return hostStartScreen();
+  if (ROLE === "board" && !state) {
+    app.appendChild(el(`<div class="card"><p>Open this screen with the room code:</p>
+      <p style="margin-top:8px"><code>${esc(location.origin)}/board?code=ABCD</code></p>
+      <p class="muted" style="margin-top:8px">The host console shows the exact link.</p></div>`));
+    return;
+  }
   if (!state) { app.appendChild(el('<div class="card">Connecting…</div>')); return; }
+  state.players = state.players || [];
 
   if (ROLE === "host") renderHost(app);
   else if (ROLE === "board") renderBoard(app);
@@ -360,6 +372,7 @@ function renderHost(app) {
   if (state.phase === "lobby") {
     main.appendChild(el(`<div class="card"><p>Share the code <b>${esc(state.code)}</b> — players join at
       <b>${esc(location.origin + "/")}</b></p>
+      <p class="muted">Big screen: <b>${esc(location.origin + "/board?code=" + state.code)}</b></p>
       <p class="muted">${state.players.length} player(s) in the lobby.</p></div>`));
   } else if (state.phase === "question" || state.phase === "reveal") {
     main.appendChild(el(questionBlock(false)));
@@ -371,7 +384,7 @@ function renderHost(app) {
     }
   } else if (state.phase === "finished") {
     main.appendChild(el(finishCard()));
-    main.appendChild(el(`<div class="card"><button onclick="location.reload()">New room</button></div>`));
+    main.appendChild(el(`<div class="card"><button onclick="newRoom()">New room</button></div>`));
   }
   shell.querySelectorAll("button[data-action]").forEach(b => {
     b.onclick = async () => {
@@ -383,6 +396,12 @@ function renderHost(app) {
 
 function hostButton(action, label, enabled) {
   return `<button data-action="${action}" ${enabled ? "" : "disabled"}>${label}</button>`;
+}
+
+function newRoom() {
+  store.del(LS.host);
+  store.del(LS.code);
+  location.reload();
 }
 
 /* ---- board (spectator) ---- */
@@ -418,8 +437,40 @@ function finishCard() {
   </div>`;
 }
 
-/* boot */
-render();
+/* boot: resume the stored room, or clear it if the server no longer has it */
+async function boot() {
+  if (ROLE === "board") {
+    const code = new URLSearchParams(location.search).get("code") || store.get(LS.code);
+    if (code) {
+      try {
+        state = await api(`/api/rooms/${code}/state`);
+        store.set(LS.code, code);
+        connect(code);
+        render();
+        return;
+      } catch {}
+    }
+    render();
+    return;
+  }
+  const code = store.get(LS.code);
+  const id = ROLE === "host" ? store.get(LS.host)
+           : ROLE === "player" ? store.get(LS.player) : "";
+  if (code && id) {
+    try {
+      state = await api(`/api/rooms/${code}/state`);
+      connect(code);
+      render();
+      return;
+    } catch {
+      // The room expired or the server restarted; fall back to create/join.
+      store.del(LS.code);
+      store.del(ROLE === "host" ? LS.host : LS.player);
+    }
+  }
+  render();
+}
+boot();
 </script>
 </body>
 </html>
