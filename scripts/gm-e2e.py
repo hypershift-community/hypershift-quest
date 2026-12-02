@@ -7,8 +7,9 @@ covers:
 
   * one answer per grader (isolation) and prompt framing (nonce, untrusted)
   * grader environment (no host key/server address) and permission flags
-  * full / half / zero awards and the common-mistake cap
-  * `--once` (stops at the reveal) and continuous mode (advances, podium)
+  * proportional awards (including a single hit) and the common-mistake cap
+  * `--once` (stops at the reveal) and continuous mode (the reveal stays
+    up until the host advances, then the podium)
   * unanswered players, stale/fabricated evidence, timeouts, and
     failure/resume with partial grades
   * adversarial prompt injection content staying inside its own grader
@@ -47,6 +48,7 @@ GOOD_ITEMS = [
 MISTAKE_TEXT = "the e2e mistake"
 CORRECTION_TEXT = "the e2e correction"
 GOOD = "; ".join(GOOD_ITEMS) + "."
+QUARTER = GOOD_ITEMS[0] + "."
 MISTAKE = GOOD + " " + MISTAKE_TEXT + "."
 ZERO = "Nothing relevant to the rubric."
 FAIL_ME = GOOD + " FAIL-ME."
@@ -187,8 +189,8 @@ def start_server():
         fh.write(
             'addr = "127.0.0.1:%d"\n'
             '[bank]\npath = "%s"\n'
-            '[game]\nrounds = 1\nseconds_per_question = 5\n'
-            'formats = ["explain"]\n' % (port, bank_dir)
+            '[game]\nrounds = 1\nformats = ["explain"]\n'
+            '[game.seconds_per_format]\nexplain = 5\n' % (port, bank_dir)
         )
 
     binary = os.path.join(WORK, "quest-e2e")
@@ -273,7 +275,7 @@ def grading_queue(code, key):
     return call("/api/rooms/%s/grading?hostId=%s" % (code, key))
 
 
-def run_gm(code, key, once, hs_root, log_name, extra_env=None):
+def gm_invocation(code, key, once, hs_root, log_name, extra_env=None):
     log_path = os.path.join(WORK, "prompts-%s.jsonl" % log_name)
     if os.path.exists(log_path):
         os.remove(log_path)
@@ -289,8 +291,23 @@ def run_gm(code, key, once, hs_root, log_name, extra_env=None):
     env["GM_GRADING_CONCURRENCY"] = "2"
     if extra_env:
         env.update(extra_env)
+    return args, env, log_path
+
+
+def run_gm(code, key, once, hs_root, log_name, extra_env=None):
+    args, env, log_path = gm_invocation(
+        code, key, once, hs_root, log_name, extra_env)
     proc = subprocess.run(args, cwd=REPO, env=env, capture_output=True,
                           text=True, timeout=180)
+    return proc, log_path
+
+
+def start_gm(code, key, once, hs_root, log_name, extra_env=None):
+    args, env, log_path = gm_invocation(
+        code, key, once, hs_root, log_name, extra_env)
+    proc = subprocess.Popen(args, cwd=REPO, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True)
     return proc, log_path
 
 
@@ -363,7 +380,8 @@ def scenario_happy_once():
     players = {p["name"]: p for p in st["players"]}
     assert players["Alice"]["tile"] >= 2, players["Alice"]
     assert players["Bob"]["tile"] == 0, players["Bob"]
-    assert "advanced" not in proc.stdout, "--once advanced past the reveal"
+    assert "advanced to the next" not in proc.stdout, \
+        "--once advanced past the reveal"
 
     records = read_records(log)
     assert len(records) == 2, "expected 2 graders, got %d" % len(records)
@@ -373,19 +391,52 @@ def scenario_happy_once():
             "one grader saw both answers"
 
 
+def scenario_partial():
+    code, key, pids = new_room(["Alice"])
+    answer(code, pids["Alice"], QUARTER)
+    queue = grading_queue(code, key)
+    base = queue["question"]["base"]
+    items = len(queue["rubric"]["must_cover"])
+    expected = (base + items // 2) // items
+    proc, _ = run_gm(code, key, True, "", "partial")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    st = state(code)
+    assert st["phase"] == "reveal", st["phase"]
+    by = reveal_by_name(st)
+    assert by["Alice"]["gained"] == expected, (by["Alice"], expected)
+    assert not by["Alice"]["correct"], by["Alice"]
+    players = {p["name"]: p for p in st["players"]}
+    assert players["Alice"]["tile"] == 0, players["Alice"]
+
+
 def scenario_continuous():
     code, key, pids = new_room(["Alice", "Bob"])
     answer(code, pids["Alice"], GOOD + " ALICE-ONLY")
     answer(code, pids["Bob"], ZERO + " BOB-ONLY")
-    proc, _ = run_gm(code, key, False, "", "continuous")
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    st = state(code)
-    assert st["phase"] == "finished", st["phase"]
-    players = {p["name"]: p for p in st["players"]}
-    assert players["Alice"]["tile"] >= 2 and players["Alice"]["score"] > 0
-    assert players["Bob"]["tile"] == 0 and players["Bob"]["score"] == 0
-    assert "advanced to the next question" in proc.stdout, proc.stdout
-    assert "Game over." in proc.stdout, proc.stdout
+    proc, _ = start_gm(code, key, False, "", "continuous")
+    try:
+        st = wait_phase(code, "reveal", timeout=20)
+        by = reveal_by_name(st)
+        assert by["Alice"]["correct"], by["Alice"]
+        assert by["Bob"]["gained"] == 0 and not by["Bob"]["correct"], \
+            by["Bob"]
+        # The reveal must stay up: the host, not the orchestrator,
+        # advances.
+        time.sleep(1.0)
+        assert state(code)["phase"] == "reveal", \
+            "orchestrator advanced without the host"
+        call("/api/rooms/%s/host/next" % code, {"hostId": key})
+        st = wait_phase(code, "finished", timeout=10)
+        out, err = proc.communicate(timeout=20)
+        assert proc.returncode == 0, out + err
+        assert "Game over." in out, out
+        players = {p["name"]: p for p in st["players"]}
+        assert players["Alice"]["tile"] >= 2 and players["Alice"]["score"] > 0
+        assert players["Bob"]["tile"] == 0 and players["Bob"]["score"] == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
 
 
 def scenario_unanswered():
@@ -557,7 +608,8 @@ def main():
         else:
             scenarios = [
                 ("happy path (--once)", scenario_happy_once),
-                ("continuous mode", scenario_continuous),
+                ("partial rubric credit", scenario_partial),
+                ("continuous mode (host advances)", scenario_continuous),
                 ("unanswered player", scenario_unanswered),
                 ("failure and resume", scenario_fail_resume),
                 ("stale evidence", scenario_stale_evidence),

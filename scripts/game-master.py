@@ -9,9 +9,9 @@ another's grade.
 
 Graders return coverage with a quoted snippet of the answer; the
 orchestrator verifies each quote against the text and computes the award
-itself (base / half / 0). Semantic judgment stays per-answer, while the
-arithmetic is shared -- independent sessions therefore cannot drift at
-the rubric-band boundaries.
+itself (proportional to coverage, with the common-mistake cap).
+Semantic judgment stays per-answer, while the arithmetic is shared --
+independent sessions therefore cannot drift at the scoring boundaries.
 
 Environment, set by scripts/claude-gamemaster.sh:
     GM_SERVER, GM_CODE, GM_HOSTID, GM_HS_ROOT, GM_ONCE
@@ -223,12 +223,9 @@ def award(base, half, must_count, covered, matched):
     if must_count <= 0:
         raise ValueError("rubric has no must_cover items")
     hit = len(set(covered))
-    if hit * 100 >= 80 * must_count:
-        gained = base
-    elif hit * 100 >= 40 * must_count:
-        gained = half
-    else:
-        gained = 0
+    # Proportional credit, rounded to the nearest point (scores are ints).
+    gained = (base * hit + must_count // 2) // must_count
+    # A common mistake caps the award at half, even with every item hit.
     if matched and gained > half:
         gained = half
     return gained, hit
@@ -278,12 +275,10 @@ def grade_one(submission, question, source, rubric):
 # the round / game loop
 
 
-def finish_round(advance):
+def finish_round():
     gm("complete")
-    print("  round complete", flush=True)
-    if advance:
-        gm("next")
-        print("  advanced to the next question", flush=True)
+    print("  round complete; reveal is up - the host advances when ready",
+          flush=True)
 
 
 def handle_grading():
@@ -310,7 +305,7 @@ def handle_grading():
         todo.append(submission)
 
     if not todo:
-        finish_round(not ONCE)
+        finish_round()
         return
 
     suffix = f" ({already} already graded)" if already else ""
@@ -356,7 +351,7 @@ def handle_grading():
         raise RuntimeError("some submissions could not be graded; the "
                            "successful grades were posted and the round "
                            "is left in grading for a rerun")
-    finish_round(not ONCE)
+    finish_round()
 
 
 def print_podium(state):

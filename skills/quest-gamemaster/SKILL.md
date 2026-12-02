@@ -1,6 +1,6 @@
 ---
 name: quest-gamemaster
-description: Act as the game master for a running HyperShift Quest room — watch for open-format rounds, grade submitted answers against their rubrics, post scores, and advance the game. Use when the user asks you to run, master, or grade a HyperShift Quest game.
+description: Act as the game master for a running HyperShift Quest room — watch for open-format rounds, grade submitted answers against their rubrics, and complete each round at its reveal. Use when the user asks you to run, master, or grade a HyperShift Quest game.
 ---
 
 # Quest Game Master
@@ -29,7 +29,9 @@ per-item coverage with a quoted snippet, not a score: the orchestrator
 verifies the quotes and computes the award mechanically. No grader sees
 another player's answer, and no model gets server access.
 
-`--once` grades a single round, leaves the room at the reveal, and exits.
+After completing a round it leaves the reveal up; the host advances from
+the host console. `--once` grades a single round, leaves the room at the
+reveal, and exits.
 
 ## The loop (manual mode)
 
@@ -76,15 +78,11 @@ Run this from a checkout of this repo (curl + python3 or jq available):
      -d '{"hostId":"'$HOSTID'"}'
    ```
 
-5. **Advance to the next question:**
-
-   ```bash
-   curl -s -X POST "$SERVER/api/rooms/$CODE/host/next" -H 'Content-Type: application/json' \
-     -d '{"hostId":"'$HOSTID'"}'
-   ```
-
-   Then go back to step 1. Keep looping until the state is `finished`;
-   announce the podium (the state's `winner` and player standings).
+5. **Leave the reveal up.** The host reads the results and advances from
+   the host console. Do not call `host/next` yourself; your job ends at
+   completing the round. Then go back to step 1 and watch for the next
+   grading phase. When the state is `finished`, announce the podium (the
+   state's `winner` and player standings).
 
 A full game is typically 10–15 rounds. Do steps 1–5 in one run, looping
 with short sleeps; report each round's grades briefly as you post them
@@ -97,11 +95,13 @@ game master teaches nothing.
 
 Grade each submission against `rubric.must_cover`, item by item:
 
-- **80%+ of items hit → full credit** (`gained = base`)
-- **40–79% → half credit** (`gained = half`)
-- **under 40% → zero**
-- Any `common_mistakes` match caps the award at half — and the feedback
-  must name the correction.
+- **Points are proportional**: `gained = round(base × items_hit /
+  items_total)`. With no common mistakes, 1 of 4 items earns a quarter of
+  `base`, 2 of 4 earns half, and so on.
+- Any `common_mistakes` match caps the award at half (`base/2`) — and the
+  feedback must name the correction.
+- **Full credit** means every item hit with no capping mistake; only that
+  advances the token. Partial credit scores points only.
 - Right answer in different words counts as a hit. If you are unsure
   whether an answer covers an item, read the question's cited source
   (relative to a HyperShift checkout, if the user has one) before
@@ -112,7 +112,7 @@ missed (briefly), and the correction for any common mistake. Players see
 this at the reveal — it is the lesson.
 
 The server adds streak bonuses and advances tiles for full credit
-automatically; post only `base`/`half`/`0` as `gained`.
+automatically; post the proportional point award (0..`base`) as `gained`.
 
 ## Rules of conduct
 
