@@ -30,6 +30,10 @@ Then, on the company network:
 No accounts, no database, no infrastructure — one process, in-memory
 state, everything stays on your network.
 
+Multiple-choice rounds need nothing else. For rubric-format rounds
+(explain, code, scenario), start the game master in a second terminal —
+see [The game master](#the-game-master-grading-with-the-hosts-claude-session).
+
 ## How the game works
 
 - Everyone gets the **same question** each round, with a countdown.
@@ -75,19 +79,30 @@ scripts/sync-bank.sh /path/to/hs-main && go build .
 
 Multiple-choice rounds grade themselves. The rubric rounds — explain-why,
 code reading, scenario — are graded by a game master: **the host's Claude
-session**. Run it with:
+session**. With the server already running, in another terminal:
 
 ```bash
 scripts/claude-gamemaster.sh --code ABCD --host-key host-xxxx
 ```
 
-(`--server` and `--hs-root` default to the `quest.toml` values; `--once`
-grades a single round and leaves the room at the reveal.) The launcher is
-an external orchestrator: it polls the room through `scripts/gm`, and for
-every submission runs a fresh headless Claude session that is handed the
-question, the rubric and **only that player's answer**. One answer can
-never influence another's grade, and no model ever talks to the server —
-the orchestrator posts every score itself.
+The room code and the `host-…` game-master key are shown on the host
+console. Prerequisites: the `claude` CLI installed and authenticated,
+plus `python3` and `curl` (used by the launcher and `scripts/gm`).
+`--server` and `--hs-root` default to the `quest.toml` values; pass
+`--hs-root ''` to force graders to run without source access.
+
+In the default mode the orchestrator grades rubric rounds until the game
+ends. `--once` grades a single round, leaves the room at the reveal, and
+exits. Optional tuning: `GM_GRADING_CONCURRENCY` (default 4),
+`GM_GRADE_TIMEOUT` (180 seconds), `GM_POLL_SECONDS` (3), and `GM_MODEL`.
+After a graded round the orchestrator advances automatically; after a
+multiple-choice reveal, advance from the host console as usual.
+
+The launcher is an external orchestrator: it polls the room through
+`scripts/gm`, and for every submission runs a fresh headless Claude
+session that is handed the question, the rubric and **only that player's
+answer**. One answer can never influence another's grade, and no model
+ever talks to the server — the orchestrator posts every score itself.
 
 Each grader returns which `must_cover` items the answer hits and which
 common mistakes it makes, quoting an exact snippet as evidence. The
@@ -139,10 +154,18 @@ never-leak-answers rule, the question schema and authoring conventions,
 and the roadmap. Before considering a change done:
 
 ```bash
-make vet fmt lint smoke
+make vet fmt lint smoke gm-e2e
 ```
 
-CI runs the same set on every push and pull request.
+`make smoke` drives the game engine and UI over HTTP; `make gm-e2e`
+exercises the grading orchestrator with a deterministic fake grader
+(isolation, permissions, adversarial prompts, timeouts, resume).
+`.github/workflows/ci.yml` runs the same set on every push and pull
+request.
+
+`RUN_REAL_CLAUDE=1 python3 scripts/gm-e2e.py` swaps in the real `claude`
+CLI for the happy-path and prompt-injection scenarios. It needs
+authentication, costs model calls, and is not part of CI.
 
 ## License
 
