@@ -1,0 +1,205 @@
+# Community cards: EgressIP, Konnectivity publishing and VRRP ingress.
+# These complement the Konnectivity coverage in bank/networking.yaml.
+# scripts/sync-bank.sh never touches this file. Source paths are relative
+# to openshift/hypershift.
+
+- id: net-egressip-cncc-platforms
+  topic: networking
+  depth: 2
+  format: code
+  question: |
+    Open control-plane-operator/controllers/hostedcontrolplane/v2/cno/component.go
+    and read platformHasCloudNetworkConfigController. Which platforms get a
+    cloud-network-config-controller, why are KubeVirt and Agent excluded, and
+    when does HyperShift include that deployment in its rollout-status check?
+  rubric:
+    must_cover:
+      - AWS, Azure, GCP and OpenStack have the controller
+      - KubeVirt, Agent, None, IBMCloud and PowerVS do not
+      - The controller manages cloud-specific network configuration such as EgressIP and needs cloud API credentials
+      - The rollout check only includes it when the hosted cluster's NetworkType is OVNKubernetes
+  common_mistakes:
+    - mistake: Concluding that KubeVirt or Agent clusters cannot use EgressIP at all
+      correction: EgressIP is an OVN-Kubernetes feature. What those platforms lack is the cloud-network-config-controller that programs the cloud provider's network; the OVN-K path still exists.
+  source: control-plane-operator/controllers/hostedcontrolplane/v2/cno/component.go
+  why: |
+    EgressIP has a cloud half and a cluster half. On AWS, Azure, GCP and
+    OpenStack, cloud-network-config-controller uses cloud credentials to make
+    the provider own the egress address on the node; on KubeVirt and Agent
+    there is no cloud API to call, so only OVN-Kubernetes is involved. The
+    first question when an EgressIP misbehaves is therefore which half failed.
+
+- id: net-konn-two-endpoints
+  topic: networking
+  depth: 2
+  format: mcq
+  question: |
+    HyperShift's Konnectivity server exposes a server endpoint and a cluster
+    endpoint. Which pairing correctly matches each endpoint to its consumers
+    and its exposure?
+  options:
+    - text: "server endpoint (konnectivity-server-local, 8090) for control-plane clients such as the KAS and the socks5/https proxies; cluster endpoint (konnectivity-server, 8091) for data-plane agents, exposed externally via Route, NodePort or LoadBalancer"
+      correct: true
+    - text: "server endpoint (konnectivity-server, 8091) for data-plane agents; cluster endpoint (konnectivity-server-local, 8090) for the KAS"
+      correct: false
+    - text: "both endpoints go through the management cluster's ingress Route; only the port differs"
+      correct: false
+    - text: "the cluster endpoint lives in the guest cluster and is used only by the guest's OVN-Kubernetes control plane"
+      correct: false
+  source: docs/content/reference/konnectivity.md
+  why: |
+    Only the cluster endpoint crosses the control-plane/data-plane boundary,
+    so its publishing strategy decides which management-cluster network
+    failures can break the tunnel. The server endpoint stays inside the
+    control-plane namespace on the local Service, protected by NetworkPolicies.
+
+- id: net-egressip-vrrp-tunnel-chain
+  topic: networking
+  depth: 4
+  format: scenario
+  question: |
+    An OVN-Kubernetes hosted cluster uses EgressIPs. Its Konnectivity cluster
+    endpoint is published with Route on a management cluster whose ingress is
+    a VRRP VIP. When the VIP fails over, every node is briefly marked unhealthy
+    and all EgressIPs are unassigned, dropping traffic that needs those source
+    addresses. Explain the chain from the VIP failover to the egress outage,
+    and why kubectl still working does not contradict it.
+  rubric:
+    must_cover:
+      - The Konnectivity cluster endpoint is published through the management cluster's router/ingress, so it sits behind the same VIP that VRRP moves
+      - During the failover the ingress path, and with it the agent-to-konnectivity-server tunnel, blips; control-plane components lose their proxied path into the data plane
+      - The OVN-Kubernetes control plane runs in the hosted control plane and reaches nodes through a konnectivity socks5 proxy; when those data-plane probes time out, it treats the nodes as unreachable
+      - Unreachable nodes cannot hold EgressIP assignments, so every EgressIP is unassigned, which is a full egress outage for ACL-based traffic
+      - kubectl works because node-to-API-server traffic is the healthy direction; the broken direction is control plane to node
+      - Raising the health-check timeout only widens the tolerance window; it does not remove the coupling
+  common_mistakes:
+    - mistake: Blaming the guest cluster's OVN-Kubernetes node agents or the EgressIP object
+      correction: The guest side is healthy. The failed path is the control-plane-to-node health check that rides the Konnectivity tunnel.
+    - mistake: Assuming the tunnel is fine because the API server is reachable
+      correction: Konnectivity is not used for worker-node-to-API-server traffic. Only the reverse, proxied direction is broken.
+  source: docs/content/reference/konnectivity.md
+  why: |
+    Route publishing couples Konnectivity's cluster endpoint to the
+    management ingress, and the hosted control plane's OVN-Kubernetes
+    controller reaches the data plane through that tunnel. Two features that
+    look unrelated share one failure domain, so a VIP blip becomes a
+    customer-wide egress outage rather than a short exec/logs hiccup.
+    Decoupling the tunnel from the router is the durable direction; raising
+    the EgressIP reachability timeout is the in-place tolerance knob.
+
+- id: net-konn-publishing-immutable
+  topic: networking
+  depth: 3
+  format: mcq
+  question: |
+    A customer hit by Route/VIP-induced EgressIP outages asks to switch only
+    Konnectivity from Route to LoadBalancer on a running HostedCluster. What
+    does the HyperShift API allow?
+  options:
+    - text: "Nothing in place: spec.services is immutable via CEL (self.services == oldSelf.services) on every platform except IBMCloud, so the HostedCluster must be recreated to change Konnectivity's publishing strategy"
+      correct: true
+    - text: "Any service can be republished while the HostedCluster is paused"
+      correct: false
+    - text: "Only Konnectivity is mutable; APIServer, OAuthServer and Ignition are immutable"
+      correct: false
+    - text: "The strategy is mutable, but only in the Route to LoadBalancer direction"
+      correct: false
+  source: api/hypershift/v1beta1/hostedcluster_types.go
+  why: |
+    The CEL rule on HostedClusterSpec and the +immutable marker on the Services
+    field make endpoint publishing a day-1 decision. The documented workaround,
+    publishing Konnectivity as LoadBalancer or NodePort, is not available to
+    existing clusters; only a new HostedCluster can choose it. The field is
+    spec.services[].servicePublishingStrategy; servicePublishingStrategyByRole
+    is not a HostedCluster field.
+
+- id: net-konn-azure-route-only
+  topic: networking
+  depth: 3
+  format: mcq
+  question: |
+    Which platform's HostedCluster API validation forces Konnectivity and
+    Ignition to stay on Route publishing, ruling out the LoadBalancer or
+    NodePort decoupling workaround?
+  options:
+    - text: Azure
+      correct: true
+    - text: AWS
+      correct: false
+    - text: GCP
+      correct: false
+    - text: None of them; Route is only the default
+      correct: false
+  source: api/hypershift/v1beta1/hostedcluster_types.go
+  why: |
+    Two CEL rules on HostedClusterSpec require Azure to use Route for
+    Konnectivity and for Ignition. A fix for the VRRP/Route failure domain
+    therefore cannot be "switch every customer to LoadBalancer" — on Azure the
+    API forbids it, so the Route path itself or the API has to change. Azure
+    also constrains OAuthServer's publishing strategy.
+
+- id: net-konn-publishing-tradeoffs
+  topic: networking
+  depth: 3
+  format: explain
+  question: |
+    Explain the publishing strategies available for Konnectivity, what path
+    each one rides, and the operational consequences for a management cluster
+    whose ingress VIP is unstable.
+  rubric:
+    must_cover:
+      - With Route publishing, the cluster endpoint rides the management cluster router on 443, behind its ingress VIP or load balancer, with no extra infrastructure but exposed to router and VIP failovers
+      - With NodePort publishing, agents connect to node IPs on 8091 (or the configured nodePort), avoiding the router but requiring node reachability and firewall rules, normally restricted to worker subnets
+      - With LoadBalancer publishing, a dedicated L4 VIP comes from the platform or an implementation such as MetalLB, decoupling agents from the ingress VIP at the cost of an address and usually firewall changes
+      - Route publishing puts every Route-published control-plane service, including Konnectivity, Ignition and OAuth, in the same ingress failure domain
+      - The publishing strategy is per service in spec.services and immutable; Azure additionally forces Konnectivity and Ignition to Route
+  common_mistakes:
+    - mistake: Saying NodePort needs no firewall change because it also serves HTTPS
+      correction: NodePort exposes 8091 for Konnectivity (and 8443 for Ignition under NodePort on some platforms), so those ports must be opened.
+    - mistake: Recommending LoadBalancer everywhere
+      correction: It needs an address pool or cloud load balancer, may require firewall changes, and is forbidden for Konnectivity on Azure.
+  source: docs/content/how-to/common/hcp-networking-requirements.md
+  why: |
+    Publishing strategy is a blast-radius decision. Route is the least
+    infrastructure and the most coupled; NodePort and LoadBalancer decouple
+    the tunnel from the ingress VIP at the cost of exposed ports or addresses.
+    Because spec.services is immutable, this is a day-1 architecture choice.
+
+- id: net-egressip-vrrp-mitigation
+  topic: networking
+  depth: 4
+  format: scenario
+  question: |
+    A regulated customer runs OVN-Kubernetes hosted clusters with EgressIPs on
+    a management cluster with VRRP ingress. Every VIP failover unassigns all
+    EgressIPs. They cannot take their clusters down to recreate them. Lay out
+    the mitigation options and the constraint that rules each one in or out.
+  rubric:
+    must_cover:
+      - "In the guest cluster's Network operator config, raise the EgressIP node reachability timeout: spec.defaultNetwork.ovnKubernetesConfig.egressIPConfig.reachabilityTotalTimeoutSeconds, which defaults to 1s, accepts 0-60, and 0 disables the check, so a VIP blip shorter than the window no longer unassigns EgressIPs"
+      - That timeout is the only in-place mitigation for an existing HostedCluster; it trades away fast detection of genuinely unreachable EgressIP nodes, so pick a bounded value and keep a node-failure story
+      - "The structural fix is to stop publishing the Konnectivity cluster endpoint through the VRRP ingress: use LoadBalancer (for example MetalLB L2/BGP) or NodePort behind an L4 load balancer so agents use a stable address"
+      - spec.services is immutable on existing HostedClusters except IBMCloud, so the publishing change is a day-1 choice or requires a new cluster; a parallel new cluster and migration is the only no-downtime variant, and it is not an in-place change
+      - Platform validation can forbid the workaround, because Azure requires Konnectivity and Ignition to use Route
+      - Route publishing is shared, so OAuth/OIDC and Ignition routes blip with the same VIP; fixing only Konnectivity leaves those paths exposed, and customer firewalls must allow any new ports or addresses
+      - Hardening the management ingress itself (faster failover, BFD, redundant routers) can shorten the blip below the reachability window, but it does not remove the coupling and is outside the guest cluster
+  common_mistakes:
+    - mistake: Presenting "set the publishing strategy to LoadBalancer" as an in-place fix
+      correction: The HostedCluster API rejects the change on existing clusters. It is a day-1 choice or requires a new cluster until the API is relaxed.
+    - mistake: Treating this as an EgressIP bug to fix in the guest cluster
+      correction: The trigger is the Konnectivity tunnel's dependence on the management ingress VIP; the guest-side reachability timeout is a tolerance knob, not a fix for the coupling.
+    - mistake: Disabling the EgressIP reachability check without accounting for dead nodes
+      correction: reachabilityTotalTimeoutSeconds=0 removes the check entirely; prefer a value above the failover blip so genuinely unreachable nodes are still detected.
+  source: api/vendor/github.com/openshift/api/operator/v1/types_network.go
+  why: |
+    Two separate knobs meet here. The EgressIP controller declares a node
+    down when its reachability check exceeds reachabilityTotalTimeoutSeconds;
+    raising that window past the VIP blip keeps assignments through the
+    failover, and 0 disables the check altogether. The structural fix is to
+    decouple Konnectivity from the ingress VIP with LoadBalancer or NodePort,
+    but the HostedCluster API's spec.services CEL rule (in
+    api/hypershift/v1beta1/hostedcluster_types.go) makes that a day-1 choice
+    for every platform except IBMCloud, and Azure additionally requires
+    Konnectivity and Ignition on Route. So an existing cluster can buy
+    tolerance in the guest Network config, but it cannot move the tunnel
+    without a new cluster.

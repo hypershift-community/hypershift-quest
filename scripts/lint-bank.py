@@ -82,6 +82,18 @@ def main():
             rubric = q.get("rubric") or {}
             if not rubric.get("must_cover"):
                 errors.append(f"{qid}: non-mcq needs rubric.must_cover")
+            for item in rubric.get("must_cover") or []:
+                if not isinstance(item, str) or not item.strip():
+                    errors.append(
+                        f"{qid}: must_cover entries must be non-empty strings"
+                        " (quote values containing ': ')")
+            for m in rubric.get("common_mistakes") or []:
+                if (not isinstance(m, dict)
+                        or not isinstance(m.get("mistake"), str)
+                        or not isinstance(m.get("correction"), str)):
+                    errors.append(
+                        f"{qid}: common_mistakes entries need string mistake"
+                        " and correction")
             if q.get("options"):
                 errors.append(f"{qid}: non-mcq must not have options")
 
