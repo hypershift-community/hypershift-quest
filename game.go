@@ -295,6 +295,7 @@ type playerResult struct {
 	Name     string `json:"name"`
 	Correct  bool   `json:"correct"`
 	Gained   int    `json:"gained"`
+	Advanced int    `json:"advanced"` // tiles moved this round (0 = held)
 	Feedback string `json:"feedback,omitempty"`
 }
 
@@ -602,6 +603,7 @@ func (r *Room) evaluateLocked() {
 			if p.Streak >= 3 {
 				advance = 3 // hot streak
 			}
+			res.Advanced = advance
 			p.Tile += advance
 			if p.Tile > 24 {
 				p.Tile = 24
@@ -736,6 +738,7 @@ func (r *Room) completeGradingLocked() {
 				if p.Streak >= 3 {
 					advance = 3
 				}
+				res.Advanced = advance
 				p.Tile += advance
 				if p.Tile > 24 {
 					p.Tile = 24

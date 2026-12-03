@@ -334,6 +334,8 @@ if MODE == "mcq":
     by = {r["name"]: r for r in rev["results"]}
     assert by["Smoke One"]["correct"] and by["Smoke One"]["gained"] > 0
     assert not by["Smoke Two"]["correct"]
+    assert by["Smoke One"]["advanced"] == 2
+    assert by["Smoke Two"]["advanced"] == 0
     players = {p["name"]: p for p in st["players"]}
     assert players["Smoke One"]["tile"] >= 3 and players["Smoke One"]["score"] > 0
     assert players["Smoke Two"]["tile"] == 1
@@ -363,6 +365,8 @@ elif MODE == "multi":
     by = {r["name"]: r for r in rev["results"]}
     assert not by["Smoke One"]["correct"], "a subset of the correct set was accepted"
     assert by["Smoke Two"]["correct"], "the complete set was not accepted"
+    assert by["Smoke One"]["advanced"] == 0
+    assert by["Smoke Two"]["advanced"] == 2
     print("SMOKE OK (multi): select-all answers grade as a set")
 
 elif MODE == "open":
@@ -397,6 +401,8 @@ elif MODE == "open":
     by = {r["name"]: r for r in rev["results"]}
     assert by["Smoke One"]["correct"] and by["Smoke One"]["feedback"].startswith("hit 4/4")
     assert not by["Smoke Two"]["correct"] and by["Smoke Two"]["gained"] == base // 2
+    assert by["Smoke One"]["advanced"] == 2
+    assert by["Smoke Two"]["advanced"] == 0
     players = {p["name"]: p for p in st["players"]}
     assert players["Smoke One"]["tile"] >= 3, "full credit must advance the token"
     assert players["Smoke Two"]["tile"] == 1, "half credit must not advance"
@@ -481,8 +487,10 @@ else:
     assert "stub grader feedback" in by["Smoke One"]["feedback"]
     if has_common:
         assert not by["Smoke Two"]["correct"] and by["Smoke Two"]["gained"] == half, by["Smoke Two"]
+        assert by["Smoke Two"]["advanced"] == 0
     else:
         assert by["Smoke Two"]["correct"] and by["Smoke Two"]["gained"] >= base, by["Smoke Two"]
+        assert by["Smoke Two"]["advanced"] == 2
     players = {p["name"]: p for p in st["players"]}
     assert players["Smoke One"]["tile"] >= 3, "full credit must advance"
     assert (players["Smoke Two"]["tile"] == 1) == has_common, \

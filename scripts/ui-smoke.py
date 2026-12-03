@@ -59,6 +59,8 @@ HOST_DRIVER = DRIVER_HEAD + """
       if (!code) return mark(false, "room not created");
       if (!text.includes("game-master key") || !text.includes(code))
         return mark(false, "host console missing: " + text.slice(0, 120));
+      if (!document.querySelector(".board") || !text.includes("Full credit"))
+        return mark(false, "host console missing the board or movement hint");
       // Repo-relative file paths in card text become upstream links, but
       // partial paths and non-path text must stay plain.
       const path = "control-plane-operator/controllers/hostedcontrolplane/" +
@@ -154,6 +156,12 @@ PLAYER_DRIVER = DRIVER_HEAD + """
         return mark(false, "lobby missing: " + text.slice(0, 120));
       if (!text.includes("1 player(s)"))
         return mark(false, "joined player missing: " + text.slice(0, 120));
+      if (!document.querySelector(".board"))
+        return mark(false, "player view has no board");
+      if (!document.querySelector(".token.you"))
+        return mark(false, "player token not highlighted on the board");
+      if (!text.includes("Full credit"))
+        return mark(false, "movement hint missing from player view");
 
       await api(`/api/rooms/${code}/host/start`, { hostId: host });
       state = await api(`/api/rooms/${code}/state`);
@@ -189,6 +197,10 @@ SOLO_DRIVER = DRIVER_HEAD + """
       const tile = token && token.closest(".tile");
       if (!token || !tile || !tile.textContent.includes("1 GO"))
         return mark(false, "solo token not visible on the start tile");
+      if (!document.querySelector(".token.you"))
+        return mark(false, "solo token not highlighted on the board");
+      if (!text.includes("Full credit"))
+        return mark(false, "movement hint missing from solo view");
       return mark(true, code);
     } catch (e) { return mark(false, String(e)); }
   })();

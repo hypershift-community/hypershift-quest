@@ -376,6 +376,7 @@ def scenario_happy_once():
     by = reveal_by_name(st)
     assert by["Alice"]["correct"] and by["Alice"]["gained"] >= base, by["Alice"]
     assert not by["Bob"]["correct"] and by["Bob"]["gained"] == half, by["Bob"]
+    assert by["Alice"]["advanced"] == 2 and by["Bob"]["advanced"] == 0, by
     assert CORRECTION_TEXT in by["Bob"]["feedback"], by["Bob"]
     players = {p["name"]: p for p in st["players"]}
     assert players["Alice"]["tile"] >= 3, players["Alice"]
@@ -405,6 +406,7 @@ def scenario_partial():
     by = reveal_by_name(st)
     assert by["Alice"]["gained"] == expected, (by["Alice"], expected)
     assert not by["Alice"]["correct"], by["Alice"]
+    assert by["Alice"]["advanced"] == 0, by["Alice"]
     players = {p["name"]: p for p in st["players"]}
     assert players["Alice"]["tile"] == 1, players["Alice"]
 
@@ -418,8 +420,10 @@ def scenario_continuous():
         st = wait_phase(code, "reveal", timeout=20)
         by = reveal_by_name(st)
         assert by["Alice"]["correct"], by["Alice"]
+        assert by["Alice"]["advanced"] == 2, by["Alice"]
         assert by["Bob"]["gained"] == 0 and not by["Bob"]["correct"], \
             by["Bob"]
+        assert by["Bob"]["advanced"] == 0, by["Bob"]
         # The reveal must stay up: the host, not the orchestrator,
         # advances.
         time.sleep(1.0)

@@ -49,6 +49,7 @@
   tr.me td { background: color-mix(in srgb, var(--arch) 8%, transparent); }
   .streak { color: var(--gold); }
   .gained { color: var(--net); font-weight: 700; }
+  .moved { color: var(--arch); font-weight: 700; }
   .lost { color: var(--kv); }
 
   /* board */
@@ -68,6 +69,7 @@
   .token { width: 22px; height: 22px; border-radius: 50%; font-size: 10px;
     font-weight: 800; display: flex; align-items: center; justify-content: center;
     color: #0d1117; border: 2px solid rgba(255,255,255,.25); }
+  .token.you { box-shadow: 0 0 0 2px var(--gold); }
 
   /* question intro */
   .intro { display: flex; flex-direction: column; align-items: center;
@@ -116,7 +118,7 @@
 const ROLE = location.pathname === "/host" ? "host"
            : location.pathname === "/board" ? "board"
            : location.pathname === "/solo" ? "solo" : "player";
-const LS = { player: "quest." + ROLE + ".player", code: "quest." + ROLE + ".code", host: "quest.host.host" };
+const LS = { player: "quest." + ROLE + ".player", code: "quest." + ROLE + ".code", host: "quest.host.host", name: "quest." + ROLE + ".name" };
 const CATS = ["architecture","networking","control-plane","data-plane","lifecycle","kubevirt"];
 const FORMAT_LABELS = { mcq: "MULTIPLE CHOICE", explain: "EXPLAIN WHY", code: "CODE READING", scenario: "SCENARIO" };
 const TOKEN_COLORS = ["#58a6ff","#3fb950","#bc8cff","#f0883e","#39c5cf","#ff7b72","#e3b341","#7ee787","#79c0ff","#ffa657"];
@@ -191,7 +193,7 @@ function playerJoinScreen(err) {
       const who = nameInput.value.trim();
       if (!room || !who) { playerJoinScreen("Room code and name are required."); return; }
       const res = await api(`/api/rooms/${room}/join`, { name: who });
-      store.set(LS.player, res.playerId); store.set(LS.code, res.code);
+      store.set(LS.player, res.playerId); store.set(LS.name, who); store.set(LS.code, res.code);
       connect(res.code);
     } catch (e) { playerJoinScreen(e.message); }
   };
@@ -268,6 +270,7 @@ function soloStartScreen(code, err) {
     try {
       const res = await api(`/api/rooms/${code}/join`, { name });
       store.set(LS.player, res.playerId);
+      store.set(LS.name, name);
       await api(`/api/rooms/${code}/solo/start`, { playerId: res.playerId });
       connect(code);
       state = await api(`/api/rooms/${code}/state`);
@@ -301,7 +304,7 @@ function renderSolo(app) {
     ${header(`solo run <b>${esc(state.code)}</b> — ${esc(phaseLabel())}`)}
     <div class="flex2"><div id="main"></div>
       <div><div class="card"><h3 style="margin-bottom:8px">Your run</h3>${soloStats()}</div>
-      <div class="card" style="margin-top:14px">${boardView()}</div></div></div>
+      <div class="card" style="margin-top:14px">${boardView()}${movementHint()}</div></div></div>
   </div>`);
   app.appendChild(shell);
   const main = shell.querySelector("#main");
@@ -324,6 +327,7 @@ function renderSolo(app) {
       const card = el(`<div class="card">${
         res.map(r => `<div>${r.correct ? "✅" : (r.gained > 0 ? "🟡" : "❌")} ${esc(r.name)}
           ${r.gained > 0 ? '<span class="gained">+' + r.gained + "</span>" : ""}
+          ${r.advanced ? '<span class="moved">+' + r.advanced + " tiles</span>" : '<span class="muted">no move</span>'}
           ${r.feedback ? '<div class="muted" style="margin:2px 0 8px 24px">' + esc(r.feedback) + "</div>" : ""}</div>`).join("")
       }<button class="primary" id="solo-next" style="width:100%;margin-top:10px">Continue</button></div>`);
       main.appendChild(card);
@@ -341,7 +345,7 @@ function renderSolo(app) {
 async function bootSolo() {
   const params = new URLSearchParams(location.search);
   const fromURL = (params.get("code") || "").toUpperCase();
-  if (fromURL && fromURL !== store.get(LS.code)) store.del(LS.player); // new run, old identity
+  if (fromURL && fromURL !== store.get(LS.code)) { store.del(LS.player); store.del(LS.name); } // new run, old identity
   const code = fromURL || store.get(LS.code);
   if (!code) { render(); return; }
   store.set(LS.code, code);
@@ -350,7 +354,7 @@ async function bootSolo() {
     st = await api(`/api/rooms/${code}/state`);
   } catch {
     // The room expired or the server restarted; the launcher makes a new one.
-    store.del(LS.code); store.del(LS.player);
+    store.del(LS.code); store.del(LS.player); store.del(LS.name);
     render();
     return;
   }
@@ -438,10 +442,10 @@ function showIntro(container) {
 
 function leaderboard() {
   const rows = (state.players || []).slice().sort((a, b) => b.score - a.score || b.tile - a.tile);
-  const me = store.get(LS.player);
+  const me = store.get(LS.name);
   return `<table><tr><th>#</th><th>Player</th><th class="num">Tile</th><th class="num">Score</th></tr>` +
     rows.map((p, i) => `
-      <tr class="${me && state.__pid === me ? "" : ""}">
+      <tr class="${me && p.name === me ? "me" : ""}">
         <td>${i + 1}</td>
         <td>${esc(p.name)} ${p.streak >= 2 ? '<span class="streak">🔥' + p.streak + "</span>" : ""}</td>
         <td class="num">${p.tile}/24</td>
@@ -451,6 +455,7 @@ function leaderboard() {
 
 function boardView() {
   const tiles = state.board.tiles || [];
+  const me = store.get(LS.name);
   const rows = [[], [], [], []];
   tiles.slice().sort((a, b) => a.n - b.n).forEach(t => {
     const r = Math.floor((t.n - 1) / 6);
@@ -465,8 +470,14 @@ function boardView() {
       <span class="n">${t.n}${t.type === "start" ? " GO" : t.type === "finish" ? " FIN" : t.type === "wild" ? " ?" : t.special === "challenge" ? " !" : ""}</span>
       <span class="fmt">${t.category ? t.category.slice(0, 4) : ""}</span>
       <div class="tokens">${(tokens[t.n] || []).map(p =>
-        `<span class="token" style="background:${p.color}" title="${esc(p.name)}">${esc(p.name.slice(0, 2).toUpperCase())}</span>`).join("")}</div>
+        `<span class="token ${me && p.name === me ? "you" : ""}" style="background:${p.color}" title="${esc(p.name)}${me && p.name === me ? " (you)" : ""}">${esc(p.name.slice(0, 2).toUpperCase())}</span>`).join("")}</div>
     </div>`).join("") + "</div>";
+}
+
+function movementHint() {
+  return `<p class="muted" style="margin-top:10px;font-size:12px">Full credit
+    moves your token +2 tiles (🔥 streak of 3+: +3). Partial or wrong answers
+    score points but hold position. First to tile 24 wins.</p>`;
 }
 
 function questionBlock(interactive) {
@@ -594,7 +605,10 @@ function renderPlayer(app) {
   const shell = el(`<div>
     ${header(`room <b>${esc(state.code)}</b> — ${esc(phaseLabel())}`)}
     <div class="flex2"><div id="main"></div>
-    <div class="card"><h3 style="margin-bottom:8px">Leaderboard</h3>${leaderboard()}</div></div>
+    <div>
+      <div class="card"><h3 style="margin-bottom:8px">Leaderboard</h3>${leaderboard()}</div>
+      <div class="card" style="margin-top:14px"><h3 style="margin-bottom:8px">Board</h3>${boardView()}${movementHint()}</div>
+    </div></div>
   </div>`);
   app.appendChild(shell);
   const main = shell.querySelector("#main");
@@ -618,6 +632,7 @@ function renderPlayer(app) {
       main.appendChild(el(`<div class="card">${
         res.map(r => `<div>${r.correct ? "✅" : (r.gained > 0 ? "🟡" : "❌")} ${esc(r.name)}
           ${r.gained > 0 ? '<span class="gained">+' + r.gained + "</span>" : ""}
+          ${r.advanced ? '<span class="moved">+' + r.advanced + " tiles</span>" : '<span class="muted">no move</span>'}
           ${r.feedback ? '<div class="muted" style="margin:2px 0 8px 24px">' + esc(r.feedback) + "</div>" : ""}</div>`).join("")
       }</div>`));
     }
@@ -632,12 +647,15 @@ function renderHost(app) {
   const shell = el(`<div>
     ${header(`host console — room <b class="big" style="font-size:24px">${esc(state.code)}</b> · game-master key <code>${esc(store.get(LS.host))}</code>`)}
     <div class="flex2"><div id="main"></div>
-    <div class="card"><h3 style="margin-bottom:8px">Players</h3>${leaderboard()}
-      <div class="row" style="margin-top:12px">
-        ${hostButton("start", "Start game", state.phase === "lobby" && state.players.length > 0)}
-        ${hostButton("next", state.phase === "reveal" ? "Next question" : "Skip / next", state.phase === "question" || state.phase === "reveal")}
-        ${hostButton("end", "End game", state.phase !== "lobby")}
-      </div></div></div>
+    <div>
+      <div class="card"><h3 style="margin-bottom:8px">Players</h3>${leaderboard()}
+        <div class="row" style="margin-top:12px">
+          ${hostButton("start", "Start game", state.phase === "lobby" && state.players.length > 0)}
+          ${hostButton("next", state.phase === "reveal" ? "Next question" : "Skip / next", state.phase === "question" || state.phase === "reveal")}
+          ${hostButton("end", "End game", state.phase !== "lobby")}
+        </div></div>
+      <div class="card" style="margin-top:14px"><h3 style="margin-bottom:8px">Board</h3>${boardView()}${movementHint()}</div>
+    </div></div>
   </div>`);
   app.appendChild(shell);
   const main = shell.querySelector("#main");
@@ -687,7 +705,7 @@ function renderBoard(app) {
   const shell = el(`<div>
     ${header(`room <b>${esc(state.code)}</b> — ${esc(phaseLabel())} — the big screen view`)}
     <div class="flex2">
-      <div><div class="card">${boardView()}</div>
+      <div><div class="card">${boardView()}${movementHint()}</div>
         <div id="qslot" style="margin-top:14px"></div></div>
       <div class="card"><h3 style="margin-bottom:8px">Leaderboard</h3>${leaderboard()}</div>
     </div></div>`);
@@ -749,6 +767,7 @@ async function boot() {
       // The room expired or the server restarted; fall back to create/join.
       store.del(LS.code);
       store.del(ROLE === "host" ? LS.host : LS.player);
+      store.del(LS.name);
     }
   }
   render();
