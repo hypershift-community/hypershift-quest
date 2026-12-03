@@ -1,0 +1,204 @@
+<title>Quest Board Candidates</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;700&display=swap">
+<style>
+/* Layout: a single reading column of board "plates"; each plate pairs the drawn graph with its numbers and trade-offs. Palette borrows the game's own format colors. */
+:root {
+  --bg: #f4f6f8; --panel: #ffffff; --line: #d3d9e0; --fg: #1d2127; --dim: #5b6570;
+  --m: #0969da; --e: #8250df; --c: #b04a00; --s: #13737a; --w: #8a6100;
+  --hazard: #cf222e; --gold: #8a6100; --ok: #1a7f37;
+  --display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --body: "Inter", ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0d1117; --panel: #161b22; --line: #30363d; --fg: #e6edf3; --dim: #8b949e;
+  --m: #58a6ff; --e: #bc8cff; --c: #f0883e; --s: #39c5cf; --w: #e3b341;
+  --hazard: #ff7b72; --gold: #e3b341; --ok: #3fb950; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #0d1117; --panel: #161b22; --line: #30363d; --fg: #e6edf3; --dim: #8b949e;
+  --m: #58a6ff; --e: #bc8cff; --c: #f0883e; --s: #39c5cf; --w: #e3b341;
+  --hazard: #ff7b72; --gold: #e3b341; --ok: #3fb950; color-scheme: dark; }
+
+body { background: var(--bg); color: var(--fg); font: 15px/1.55 var(--body); }
+.wrap { max-width: 980px; margin: 0 auto; padding-block: 40px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 40px; }
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(28px, 4.5vw, 40px); line-height: 1.1; }
+h2 { font-size: 26px; line-height: 1.2; }
+h3 { font-size: 15px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+p { margin: 0; max-width: 68ch; }
+.eyebrow { font: 600 12px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+header { display: grid; gap: 14px; }
+.lede { font-size: 17px; color: var(--fg); }
+.note { color: var(--dim); font-size: 13.5px; }
+
+/* legend */
+.legend { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center;
+  padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.legend svg { width: 30px; height: 30px; flex: none; }
+.lg { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+
+/* plates */
+.plate { display: grid; gap: 18px; padding-top: 28px; border-top: 2px solid var(--fg); }
+.plate-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
+.plate-head .tag { font: 700 13px/1 var(--mono); color: var(--panel); background: var(--fg);
+  padding: 5px 8px; border-radius: 5px; }
+figure { margin: 0; display: grid; gap: 8px; }
+.svg-scroll { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.board-svg { display: block; width: 100%; min-width: 560px; height: auto; color: var(--fg); }
+figcaption { font-size: 13.5px; color: var(--dim); }
+
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1px;
+  background: var(--line); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.stat { background: var(--panel); padding: 12px 14px; display: grid; gap: 4px; align-content: start; }
+.stat b { font: 700 22px/1.1 var(--mono); font-variant-numeric: tabular-nums; }
+.stat span { font-size: 12.5px; color: var(--dim); }
+
+.tradeoffs { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+@media (max-width: 720px) { .tradeoffs { grid-template-columns: 1fr; } }
+.tradeoffs > div { min-width: 0; display: grid; gap: 10px; align-content: start; }
+ul { margin: 0; padding-left: 18px; display: grid; gap: 8px; }
+li { max-width: 60ch; }
+.pro h3 { color: var(--ok); }
+.con h3 { color: var(--hazard); }
+
+/* comparison */
+.table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 14px; }
+th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+thead th { font: 600 12px/1.2 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+td.n { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+tbody tr:last-child td { border-bottom: 0; }
+.best { color: var(--ok); font-weight: 700; }
+
+.rec { display: grid; gap: 14px; padding: 22px; border-radius: 12px; border: 2px solid var(--ok);
+  background: color-mix(in srgb, var(--ok) 7%, var(--panel)); }
+.rec ol { margin: 0; padding-left: 20px; display: grid; gap: 8px; }
+
+/* board drawing */
+.edge { stroke: var(--dim); stroke-width: 1.6; fill: none; }
+.arrowhead { fill: var(--dim); }
+.lbl { font: 600 12px var(--mono); letter-spacing: .08em; text-transform: uppercase; fill: var(--dim); }
+.lbl-strong { font: 700 11px var(--mono); letter-spacing: .1em; fill: var(--fg); }
+.tile-bg { stroke-width: 1.8; }
+.t-M .tile-bg { fill: color-mix(in srgb, var(--m) 16%, var(--panel)); stroke: var(--m); }
+.t-E .tile-bg { fill: color-mix(in srgb, var(--e) 16%, var(--panel)); stroke: var(--e); }
+.t-C .tile-bg { fill: color-mix(in srgb, var(--c) 16%, var(--panel)); stroke: var(--c); }
+.t-S .tile-bg { fill: color-mix(in srgb, var(--s) 16%, var(--panel)); stroke: var(--s); }
+.t-W .tile-bg { fill: color-mix(in srgb, var(--w) 22%, var(--panel)); stroke: var(--w); }
+.t-M .tile-f { fill: var(--m); } .t-E .tile-f { fill: var(--e); } .t-C .tile-f { fill: var(--c); }
+.t-S .tile-f { fill: var(--s); } .t-W .tile-f, .tile-go { fill: var(--w); }
+.tile-f { font: 700 14px var(--mono); }
+.tile-go { font: 700 12px var(--mono); }
+.tile-b { font: 500 9.5px var(--mono); fill: var(--fg); }
+.sp-hazard .tile-bg { stroke: var(--hazard); stroke-width: 3.2; }
+.sp-double .tile-bg { stroke: var(--gold); stroke-width: 3.2; }
+.sp-steal .tile-bg { stroke-dasharray: 4 3; stroke-width: 2.6; }
+.badge { stroke: var(--panel); stroke-width: 2; }
+.badge-hazard { fill: var(--hazard); } .badge-double { fill: var(--gold); } .badge-steal { fill: var(--fg); }
+.badge-t { font: 700 10px var(--mono); fill: var(--panel); }
+</style>
+
+<div class="wrap">
+<header>
+  <span class="eyebrow">HyperShift Quest · party board · C10</span>
+  <h1>Three boards for the shared token</h1>
+  <p class="lede">All three boards ship. Before round 1 the room votes on one of them, or on Random board, and the host breaks ties. The rules are the same on every board: one shared token moves by a six-sided die, the roller picks the branch at a fork before rolling, each tile sets a format and a depth band, and hazard, double and steal tiles sit on the lanes. Only the shape changes, and the shape decides how often the roller chooses and how much that choice changes the questions.</p>
+  <p class="note">Numbers come from 20,000 simulated 10-round games per board and route, drawing cards without replacement from the current bank. "Easiest route" always takes the easier branch, "hardest route" always takes the harder one, and "random" flips a coin at every fork. Regenerate with <code>python3 design/boards.py</code> after changing a tile.</p>
+</header>
+
+<div class="legend" aria-label="Tile legend">
+  {{LEGEND}}
+</div>
+
+<section class="plate">
+  <div class="plate-head"><span class="tag">A</span><h2>Twin Lanes</h2></div>
+  <p><b>In the vote:</b> "One big fork. Easy to follow, good for a first game."</p>
+  <figure>
+    <div class="svg-scroll">{{SVG_A}}</div>
+    <figcaption>Board A: one fork (top left) splits into an easier lane with the hazard and a harder lane; they merge (top right) before the long shared stretch.</figcaption>
+  </figure>
+  <div class="stats">{{STATS_A}}</div>
+  <div class="tradeoffs">
+    <div class="pro"><h3>Strengths</h3><ul>
+      <li>The easiest board to read on a shared screen and to explain in one sentence.</li>
+      <li>The fork is one memorable moment, and the hazard on the easier lane makes it a real gamble: a room that always goes easy meets it in {{A_easy_HAZ}} of games.</li>
+      <li>Every route shares the same 12-tile trunk, so the format mix stays balanced whichever lane the room takes.</li>
+    </ul></div>
+    <div class="con"><h3>Weaknesses</h3><ul>
+      <li>Only about {{A_random_DEC}} fork decisions per 10 rounds. Most rollers just roll.</li>
+      <li>The trunk is 12 of the 20 tiles in a lap, so the lane choice only moves average depth from {{A_easy_DEPTH}} to {{A_hard_DEPTH}}.</li>
+      <li>A room that always goes hard never sees the hazard.</li>
+    </ul></div>
+  </div>
+</section>
+
+<section class="plate">
+  <div class="plate-head"><span class="tag">B</span><h2>Two Crossroads</h2></div>
+  <p><b>In the vote:</b> "Two forks: how hard, and how risky. Doubles and steals live on one lane."</p>
+  <figure>
+    <div class="svg-scroll">{{SVG_B}}</div>
+    <figcaption>Board B: the top fork chooses difficulty, the bottom fork chooses stakes. Every double and steal tile sits on the high-stakes lane.</figcaption>
+  </figure>
+  <div class="stats">{{STATS_B}}</div>
+  <div class="tradeoffs">
+    <div class="pro"><h3>Strengths</h3><ul>
+      <li>Two kinds of decision. The stakes fork is where leaders, who want calm, and trailing players, who want steals and doubles, disagree most.</li>
+      <li>About {{B_random_DEC}} decisions per 10 rounds, and the first one usually comes in round 1.</li>
+      <li>Steal tiles only happen when the room chooses that lane, so the punishing tile is a decision, not bad luck.</li>
+    </ul></div>
+    <div class="con"><h3>Weaknesses</h3><ul>
+      <li>The biggest board (34 tiles). It gets dense on a phone and takes longest to explain.</li>
+      <li>Only half the loop is a difficulty choice, so average depth barely moves between routes ({{B_easy_DEPTH}} to {{B_hard_DEPTH}}). On this board the stakes fork is the choice that matters.</li>
+    </ul></div>
+  </div>
+</section>
+
+<section class="plate">
+  <div class="plate-head"><span class="tag">C</span><h2>Clover</h2></div>
+  <p><b>In the vote:</b> "Pick a petal every lap: sprint, workshop or the deep end."</p>
+  <figure>
+    <div class="svg-scroll">{{SVG_C}}</div>
+    <figcaption>Board C: the hub is the start, a wild tile and a three-way fork. Each petal loops back to the hub clockwise: sprint at depth 1–2 with the hazard, workshop at depth 2, deep end at depth 2–3. Every petal mixes all four formats.</figcaption>
+  </figure>
+  <div class="stats">{{STATS_C}}</div>
+  <div class="tradeoffs">
+    <div class="pro"><h3>Strengths</h3><ul>
+      <li>The hub comes round every two or three rounds: about {{C_random_DEC}} decisions per 10 rounds, so roughly every other roller makes a choice.</li>
+      <li>The strongest difficulty swing: average depth {{C_easy_DEPTH}} on the sprint, {{C_hard_DEPTH}} in the deep end. The petal choice changes the questions, so the catch-up politics are real.</li>
+      <li>Compact (22 tiles) and easy to talk about: "we're heading into the deep end".</li>
+    </ul></div>
+    <div class="con"><h3>Weaknesses</h3><ul>
+      <li>A room that keeps choosing the sprint meets the hazard in {{C_easy_HAZ}} of games. That is the price of the easy petal, but it may feel harsh.</li>
+      <li>A choice step on almost every other turn adds a few seconds to those rounds.</li>
+      <li>The hub is a wild tile that the token lands on in about 11% of rounds, more than any other single tile.</li>
+    </ul></div>
+  </div>
+</section>
+
+<section class="plate">
+  <div class="plate-head"><h2>Side by side</h2></div>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Measure</th><th>A · Twin Lanes</th><th>B · Two Crossroads</th><th>C · Clover</th></tr></thead>
+      <tbody>{{COMPARE}}</tbody>
+    </table>
+  </div>
+  <p class="note">Green marks the best value in a row. "Off-band card draws" counts how often, in a long 16-round game on the hardest route, no card is left in a tile's format and depth band and the draw has to widen; hazard tiles falling back to depth 3 are expected and not counted. Zero means the bank is deep enough for a single game on every board. Repetition across many solo games is a separate question for the content push (R14).</p>
+</section>
+
+<section class="rec">
+  <span class="eyebrow">Which board for which room</span>
+  <ul>
+    <li><b>Twin Lanes</b> for a first game or a room with many newcomers: one decision to understand, balanced formats.</li>
+    <li><b>Two Crossroads</b> for a competitive room that enjoys risk: the stakes fork decides the game.</li>
+    <li><b>Clover</b> for a room that wants agency and to steer what it studies: frequent choices with a real difficulty difference.</li>
+  </ul>
+  <p class="note">Still open: the exact tile lists. These are second drafts; Clover's petals now mix all four formats.</p>
+</section>
+</div>

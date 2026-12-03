@@ -1,4 +1,4 @@
-.PHONY: build vet fmt lint smoke gm-e2e ui-smoke run sync-bank
+.PHONY: build vet fmt lint smoke gm-e2e ui-smoke run sync-bank boards
 
 build:
 	go build .
@@ -38,3 +38,8 @@ run:
 sync-bank:
 	@test -n "$(HS_ROOT)" || (echo "usage: make sync-bank HS_ROOT=/path/to/hs-main" >&2; exit 1)
 	scripts/sync-bank.sh "$(HS_ROOT)"
+
+# Simulate the party-board candidates against the bank and rebuild
+# design/board-candidates.html (see DESIGN-REVIEW.md, section 2a).
+boards:
+	python3 design/boards.py
