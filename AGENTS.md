@@ -11,12 +11,14 @@ It consumes the question bank maintained in
 [openshift/hypershift](https://github.com/openshift/hypershift) under
 `skills/hypershift-quiz/` (113 questions, six categories, four formats), which
 also powers the chat-native solo game in that repo. This repo is the party
-game: same bank, multiplayer rules.
+game: same bank, multiplayer rules. See `ARCHITECTURE.md` for the design
+reference, invariants and test-harness details behind this guide.
 
 ## Repository map
 
 | Path | Role |
 |------|------|
+| `ARCHITECTURE.md` | Design, invariants, testing facilities — the deep reference |
 | `main.go` | TOML config, HTTP routes, embedded assets, entrypoint |
 | `bank.go` | Question/Option/Rubric/Board types; `LoadBank` (local checkout or embedded) |
 | `game.go` | Hub/Room/Player, game state machine, SSE, scoring |

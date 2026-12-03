@@ -220,9 +220,10 @@ consumes the bank, and community-authored cards can start life in
 
 ## Developing
 
-See [AGENTS.md](AGENTS.md) for the full guide — architecture, the
-never-leak-answers rule, the question schema and authoring conventions,
-and the roadmap. Before considering a change done:
+See [AGENTS.md](AGENTS.md) for the working guide — the never-leak-answers
+rule, the question schema and authoring conventions, and the roadmap — and
+[ARCHITECTURE.md](ARCHITECTURE.md) for the design, invariants and the
+testing facilities. Before considering a change done:
 
 ```bash
 make vet fmt lint smoke gm-e2e ui-smoke
