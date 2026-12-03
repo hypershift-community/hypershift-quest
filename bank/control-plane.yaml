@@ -7,13 +7,13 @@
     What does the Control Plane Operator (CPO) do, and how many instances
     of it run?
   options:
-    - text: Reconciles the HostedControlPlane and manages roughly 40 control plane components; one CPO instance per hosted cluster, in its control plane namespace
+    - text: Reconciles the HostedControlPlane and its ~40 components; one instance per hosted cluster, in its control plane namespace
       correct: true
-    - text: Manages HostedClusters fleet-wide; a singleton in the hypershift namespace
+    - text: Reconciles HostedClusters and NodePools fleet-wide; a single instance in the hypershift namespace serves every hosted cluster
       correct: false
-    - text: Runs on each worker node as a static pod
+    - text: Reconciles node configuration from inside the guest cluster; one instance runs as a static pod on every worker node
       correct: false
-    - text: Replaces the OpenShift cluster-version-operator for the management cluster
+    - text: Acts as the cluster-version-operator for the management cluster; one instance in the openshift-cluster-version namespace
       correct: false
   source: ARCHITECTURE.md
   why: |
@@ -54,13 +54,13 @@
     How does the health of an individual control plane component reach the
     user-visible HostedCluster status?
   options:
-    - text: Component conditions feed the HCP status, and the HyperShift Operator aggregates HCP status into HC status conditions (Available, Progressing, Degraded)
+    - text: Component conditions feed the HCP status, and the HyperShift Operator aggregates HCP status into HC conditions (Available, Progressing, Degraded)
       correct: true
-    - text: Components write directly into the HostedCluster status
+    - text: Each component's controller patches its conditions straight into the HostedCluster status, and the HyperShift Operator only summarizes them
       correct: false
-    - text: The HyperShift Operator polls component pods over the network
+    - text: The CPO copies the HCP conditions into the HostedCluster status itself, and the HyperShift Operator reads them only to gate NodePool rollouts
       correct: false
-    - text: The CPO exports metrics that the HO scrapes to build status
+    - text: The HyperShift Operator scrapes component metrics through each control plane's ServiceMonitor and converts them into HC status conditions
       correct: false
   source: docs/content/getting-started/onboarding/lifecycle.md
   why: |
@@ -202,11 +202,11 @@
   options:
     - text: kubernetes-default-proxy, an HTTP CONNECT proxy for KAS traffic when spec.configuration.proxy is set
       correct: true
-    - text: The ignition server
+    - text: ignition-server, which serves each worker node its own ignition payload locally during bootstrap and upgrades
       correct: false
-    - text: The CAPI provider controllers
+    - text: cluster-api provider manager, which reconciles the Machine object backing the node it runs on
       correct: false
-    - text: machine-approver
+    - text: machine-approver, which approves the kubelet client and serving CSRs of the node it runs on
       correct: false
   source: ARCHITECTURE.md
   why: |
@@ -288,13 +288,13 @@
     In the control plane's component startup ladder, what is etcd's
     position and role?
   options:
-    - text: The foundation — deployed first by the CPO as a StatefulSet, it has no dependencies, and kube-apiserver (and therefore nearly everything else) waits for it
+    - text: The foundation — a StatefulSet the CPO deploys first, with no dependencies, which kube-apiserver waits for
       correct: true
-    - text: etcd deploys after kube-apiserver, once the API is serving
+    - text: A follower — the CPO deploys it only after kube-apiserver is serving, because etcd's certificates are issued through the API
       correct: false
-    - text: etcd is deployed by the HyperShift Operator, not the CPO
+    - text: Outside the ladder — the HyperShift Operator deploys etcd before the CPO even starts, so no component waits on it
       correct: false
-    - text: etcd runs on worker nodes alongside the konnectivity agent
+    - text: A peer of kube-apiserver — both start together and each retries until the other reports Available
       correct: false
   source: docs/content/getting-started/onboarding/lifecycle.md
   why: |
@@ -313,11 +313,11 @@
   options:
     - text: The CPO does not deploy etcd, and etcd is removed as a dependency — components that would wait on it reconcile without it
       correct: true
-    - text: The CPO still deploys etcd, but as a Deployment instead of a StatefulSet
+    - text: The CPO still deploys etcd, but as a Deployment instead of a StatefulSet, and components keep waiting on it as before
       correct: false
-    - text: Components keep waiting on etcd forever, since it never becomes Available
+    - text: Components that declare etcd keep waiting on it indefinitely, because its ControlPlaneComponent never reports Available
       correct: false
-    - text: Unmanaged etcd is only supported on the None platform
+    - text: The CPO deploys an etcd proxy in its place, and components wait on the proxy's ControlPlaneComponent instead of etcd's
       correct: false
   source: support/controlplane-component/status.go
   why: |
@@ -356,13 +356,13 @@
     An admin is locked out of a hosted cluster and needs emergency access.
     What does the control plane PKI operator provide for this?
   options:
-    - text: Two break-glass signers — Customer and SRE — whose certificate signing requests are signed by the CertificateSigning controller for emergency credential access
+    - text: Two break-glass signers, Customer and SRE, whose CSRs the CertificateSigning controller signs for emergency credentials
       correct: true
-    - text: A backdoor kubeconfig stored in the hypershift namespace on the management cluster
+    - text: A pre-generated admin kubeconfig kept in the hypershift namespace, which the CertRotation controller refreshes for emergencies
       correct: false
-    - text: Only an SRE signer; customers must contact support for access
+    - text: A single SRE break-glass signer; customers regain access by asking SRE to issue them a short-lived client certificate
       correct: false
-    - text: Break-glass access is deliberately disabled in hosted control planes
+    - text: No break-glass path — it is disabled in hosted control planes, and lockouts are fixed by regenerating the admin kubeconfig
       correct: false
   source: docs/content/getting-started/onboarding/architecture.md
   why: |
@@ -400,13 +400,13 @@
     for example after certificate trouble, and how does the mechanism
     work?
   options:
-    - text: Annotate the HostedCluster with hypershift.openshift.io/restart-date set to any new string — the restart triggers whenever the annotation value changes, and it is treated as a string, not a timestamp
+    - text: Annotate the HostedCluster with hypershift.openshift.io/restart-date; any change to its value, read as a plain string, triggers the restart
       correct: true
-    - text: Delete the control-plane-operator Deployment and let it recreate everything
+    - text: Delete the control-plane-operator Deployment; the HyperShift Operator recreates it, and the fresh CPO redeploys every component from scratch
       correct: false
-    - text: Set spec.restart to true on the HostedCluster
+    - text: Set spec.pausedUntil on the HostedCluster to a past timestamp; when reconciliation resumes, every control plane Deployment is rolled
       correct: false
-    - text: Bump the HostedCluster release to the same version to force a re-rollout
+    - text: Set hypershift.openshift.io/restart-date on the HostedControlPlane to an RFC 3339 time; components restart once that time has passed
       correct: false
   source: docs/content/how-to/restart-control-plane-components.md
   why: |

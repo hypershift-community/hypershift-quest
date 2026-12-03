@@ -150,6 +150,11 @@ Authoring rules, inherited from the upstream skill and enforced by review:
   question text (lint enforces this) and is graded as an exact choice set.
   This keeps the wire `multi` flag from revealing anything the prompt does
   not already say.
+- **Distractors must not give the answer away by length.** Write wrong
+  options as long and as specific as the right one, and keep each one
+  clearly wrong according to the cited source. Lint warns when a correct
+  option is more than 20% longer than every distractor, and when the
+  correct option is the longest in more than 40% of single-answer cards.
 
 ### Where cards live
 

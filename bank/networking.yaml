@@ -7,13 +7,13 @@
     How does the hosted control plane (for example the kube-apiserver) reach
     worker nodes running in the guest cluster's infrastructure?
   options:
-    - text: Through a Konnectivity reverse tunnel — worker nodes dial out to the Konnectivity server, and the control plane uses those pre-established tunnels
+    - text: Through a Konnectivity reverse tunnel — worker nodes dial out to the Konnectivity server, and the control plane rides those pre-established connections
       correct: true
-    - text: The control plane connects directly to worker node IPs over the network
+    - text: Directly — the kube-apiserver dials each worker node IP on the kubelet port, so node security groups must admit the management cluster's egress range
       correct: false
-    - text: Via a site-to-site VPN between management and guest infrastructure
+    - text: Through a site-to-site IPsec VPN that the HyperShift operator provisions between the management cluster network and the guest infrastructure
       correct: false
-    - text: Worker nodes poll the API server through a shared load balancer
+    - text: Through the guest cluster's ingress router — each node's kubelet is published as a passthrough Route the control plane reaches on 443
       correct: false
   source: docs/content/how-to/common/hcp-networking-requirements.md
   why: |
@@ -271,11 +271,11 @@
   options:
     - text: Communication with the KAS happens over the loopback interface, and the KAS can use the server as soon as it comes up
       correct: true
-    - text: Because it must share the kube-apiserver's serving certificates
+    - text: It must read the kube-apiserver's serving certificate from a shared emptyDir volume, which only containers in the same pod can mount
       correct: false
-    - text: Because a separate deployment could not be exposed via a Route
+    - text: A separate Deployment could not be exposed through a Route, leaving agents with no externally reachable cluster endpoint to dial
       correct: false
-    - text: Because NetworkPolicies would block it from the KAS otherwise
+    - text: With one server per KAS pod, agents can reach any server through a single load balancer and skip the server-ID handshake
       correct: false
   source: docs/content/reference/konnectivity.md
   why: |
@@ -339,11 +339,11 @@
   options:
     - text: A public NLB, a private NLB, and a VPC Endpoint with PrivateLink connectivity to the control plane
       correct: true
-    - text: Only a public NLB — PrivateLink requires the Private mode
+    - text: A public NLB only — the private NLB, VPC Endpoint and PrivateLink are created only when EndpointAccess is Private
       correct: false
-    - text: Only PrivateLink, with no load balancers
+    - text: A VPC Endpoint with PrivateLink to the control plane but no NLBs, because PrivateLink replaces both load balancers
       correct: false
-    - text: A VPC peering connection between the management and guest VPCs
+    - text: A public NLB plus a VPC peering connection between the management and guest VPCs, with Route53 records for the API
       correct: false
   source: docs/content/reference/architecture/aws/privatelink.md
   why: |
@@ -379,13 +379,13 @@
     How do the three cloud platforms provide private connectivity and DNS
     for private hosted clusters?
   options:
-    - text: AWS uses PrivateLink (VPC Endpoint Service) with Route53 private zones and CNAME records; GCP uses Private Service Connect with Cloud DNS A records to the PSC endpoint IP; Azure uses Private Link Service with Private DNS zones and A records to the Private Endpoint IP
+    - text: AWS uses PrivateLink with Route53 private zones (CNAME to the VPC Endpoint DNS name); GCP uses Private Service Connect with Cloud DNS A records to the PSC IP; Azure uses Private Link Service with Private DNS A records to the Private Endpoint IP
       correct: true
-    - text: All three use PrivateLink with platform-specific DNS providers
+    - text: AWS uses a Transit Gateway with Route53 Resolver forwarding rules to the management VPC; GCP uses VPC Network Peering with Cloud DNS forwarding zones; Azure uses VNet peering with Private DNS CNAME records to the private router's internal load balancer
       correct: false
-    - text: GCP uses VPC peering, because PSC is not supported
+    - text: All three use an endpoint service run by the HyperShift operator in the management cluster, with external-dns publishing CNAME records for every control plane service into the guest network's DNS
       correct: false
-    - text: Azure uses a site-to-site VPN to the management cluster VNet
+    - text: AWS and GCP use PrivateLink with private-zone A records to the endpoint IP; Azure uses a site-to-site VPN to the management cluster VNet, resolving the API through Azure DNS Private Resolver
       correct: false
   source: docs/content/reference/architecture/private-topology-dns.md
   why: |

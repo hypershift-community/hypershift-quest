@@ -7,19 +7,20 @@
     After a user creates a HostedCluster CR, which sequence does the
     HyperShift Operator follow?
   options:
-    - text: Create the control plane namespace, copy secrets (pull secret, SSH, encryption), create the HostedControlPlane CR, deploy the CPO, deploy the CAPI manager and provider, configure NetworkPolicies
+    - text: Create the control plane namespace, copy in the pull, SSH and encryption secrets, create the HostedControlPlane CR, deploy the CPO, then the CAPI manager and provider, then NetworkPolicies
       correct: true
-    - text: Deploy the CPO first, then let it create the namespace and the HostedControlPlane
+    - text: Deploy the CPO into the HostedCluster's namespace, let it create the control plane namespace and the HostedControlPlane CR, then copy the secrets and start CAPI
       correct: false
-    - text: Create the HostedControlPlane and CAPI first; the CPO creates its own namespace
+    - text: Create the HostedControlPlane CR and the CAPI Cluster first, let the CAPI provider create the namespace and secrets, then deploy the CPO once CAPI reports ready
       correct: false
-    - text: Provision worker nodes first so the control plane has somewhere to schedule
+    - text: Provision worker machines through CAPI first so the control plane has nodes to run on, then create the namespace, copy the secrets, and create the HostedControlPlane CR and the CPO
       correct: false
   source: docs/content/getting-started/onboarding/lifecycle.md
   why: |
     The order matters: the namespace and secrets must exist before the HCP
-    CR and the CPO Deployment, and NetworkPolicies fence the namespace
-    before any of it serves traffic. Follow it in
+    CR and the CPO Deployment. NetworkPolicies come last in the same
+    reconcile pass, after the CPO and CAPI provider Deployments, and fence
+    the namespace from then on. Follow it in
     hostedcluster_controller.go: Reconcile → reconcileHostedControlPlane →
     reconcileControlPlaneOperator → reconcileCAPIManager.
 
@@ -98,13 +99,13 @@
     You are writing a change in the control-plane-operator that updates
     HostedControlPlane status. Which approach is required?
   options:
-    - text: Patch via the support/statuspatching helpers; Status().Update() and unguarded client.MergeFrom() are forbidden and actively enforced by the hcpstatuspatch check
+    - text: Use the support/statuspatching helpers (PatchStatus, PatchStatusCondition); the hcpstatuspatch linter flags Status().Update() and unguarded MergeFrom()
       correct: true
-    - text: Use c.Status().Update() with a freshly fetched copy of the object
+    - text: Call c.Status().Update() on a freshly fetched copy of the HostedControlPlane; the API server's resourceVersion check already prevents lost conditions
       correct: false
-    - text: Use client.MergeFrom() without any options
+    - text: Patch with client.MergeFrom() from the cached object; a merge patch only sends the changed fields, so concurrent controllers cannot clobber each other's conditions
       correct: false
-    - text: Write the status through the HostedCluster instead
+    - text: Write the condition to HostedCluster status and let the HyperShift Operator mirror it down into HostedControlPlane status on its next reconcile
       correct: false
   source: control-plane-operator/AGENTS.md
   why: |
@@ -264,13 +265,13 @@
   question: |
     What is the CVO's role in a hosted cluster upgrade?
   options:
-    - text: The CPO rolls out the new CVO version along with the other control plane components, and the CVO then applies the payload's OCP components (CNO, ingress operator, machine approver, autoscaler, and the rest) into the hosted cluster
+    - text: The CPO rolls out the new CVO with the other control plane components; the CVO then applies the payload's OCP components (CNO, ingress, machine approver, autoscaler) to the hosted cluster
       correct: true
-    - text: The CVO is the sole source of truth for upgrades, as in standalone OCP — it deploys all control plane components
+    - text: "The CVO owns the whole upgrade as in standalone OCP: it deploys etcd, kube-apiserver and every other control plane component into the control plane namespace itself"
       correct: false
-    - text: The CVO is not deployed in hosted clusters; the CPO replaces it entirely
+    - text: The CVO is not deployed for hosted clusters at all; the CPO itself applies the payload's guest-side manifests (CNO, ingress operator, autoscaler) into the hosted cluster
       correct: false
-    - text: The CVO only reports version status; it applies no manifests
+    - text: "The CVO runs only as a status reporter: it mirrors the ClusterVersion history up to the HostedCluster, but it applies no payload manifests anywhere"
       correct: false
   source: docs/content/how-to/upgrades.md
   why: |
@@ -288,13 +289,13 @@
     Where does the available-upgrades information in HostedCluster.Status
     come from, and what is its authority?
   options:
-    - text: It is bubbled up from the ClusterVersion resource inside the hosted cluster — purely informational; actual upgradability is dictated by .spec.release
+    - text: It is bubbled up from the ClusterVersion resource inside the hosted cluster and is purely informational; upgradability is dictated by .spec.release
       correct: true
-    - text: It is computed by the HyperShift Operator from the release payload graph and is authoritative
+    - text: "The HyperShift Operator computes it from the release payload's upgrade graph, and it is authoritative: a .spec.release missing from the list is rejected"
       correct: false
-    - text: It is bubbled up from ClusterVersion, and applying it from HC.Status triggers the upgrade
+    - text: "It is bubbled up from the guest's ClusterVersion and acts as the upgrade lever: selecting one of its entries in HC.Status starts the control plane rollout"
       correct: false
-    - text: It comes from the CVO's allowed-upgrade-paths guardrail, which HyperShift enforces
+    - text: It comes from the CVO's allowed-upgrade-paths guardrail, which the HyperShift Operator enforces by refusing any release that is not on a recommended path
       correct: false
   source: docs/content/how-to/upgrades.md
   why: |
@@ -313,13 +314,13 @@
     reverting HC.spec.release to the previous version to roll back. What do
     you tell them?
   options:
-    - text: Control plane downgrades are not supported — once a HostedCluster has been upgraded, the change cannot be reversed
+    - text: "Control plane downgrades are not supported: once a HostedCluster has been upgraded, the change cannot be reversed"
       correct: true
-    - text: It works, but only within the same y-stream
+    - text: "It works within the same y-stream: reverting a z-stream bump is supported, while moving back across a minor version is blocked"
       correct: false
-    - text: It works as long as the CVO has not yet completed the rollout
+    - text: It works as long as the CVO has not yet marked the new version Completed in the hosted cluster's ClusterVersion history
       correct: false
-    - text: It works with the skip-release-image-validation annotation
+    - text: It works once the HostedCluster carries the skip-release-image-validation annotation, which lifts the forward-only rule
       correct: false
   source: docs/content/how-to/upgrades.md
   why: |
@@ -402,13 +403,13 @@
     the original cluster before decommissioning it. What does the DR model
     say?
   options:
-    - text: Restore is green-field — the backed-up HostedCluster must be destroyed before restoration can start, and data-plane workloads need their own backup because nodes are reprovisioned
+    - text: "Restore is green-field: the backed-up HostedCluster must be destroyed first, and data-plane workloads need their own backup because nodes are reprovisioned"
       correct: true
-    - text: Restore runs side-by-side with the original cluster, then the old one is deleted
+    - text: "Restore runs side by side: the copy comes up under a new name next to the original, which is deleted only after the restored cluster reports Available"
       correct: false
-    - text: Restore only works on the same management cluster, so testing requires a second hosted cluster
+    - text: Restore must target a different management cluster, because the original control plane namespace stays reserved until the old HostedCluster is gone
       correct: false
-    - text: Nodes are reused from the original cluster, so only the control plane is restored
+    - text: "Restore reuses the original nodes: only the control plane is recreated, and the existing workers reconnect to the restored kube-apiserver without any reprovisioning"
       correct: false
   source: docs/content/how-to/disaster-recovery/prerequisites.md
   why: |
@@ -425,13 +426,13 @@
     Which HyperShift CLI command creates an OADP backup of a hosted
     cluster, and what must already exist?
   options:
-    - text: hypershift create oadp-backup with --hc-name and --hc-namespace; the OADP operator must be installed with a ready DataProtectionApplication and a backup storage location
+    - text: hypershift create oadp-backup with --hc-name and --hc-namespace; it needs the OADP operator, a ready DataProtectionApplication and a backup storage location
       correct: true
-    - text: oc adm backup hostedcluster, with no prerequisites beyond cluster-admin access
+    - text: oc adm backup hostedcluster with --name and --namespace; it needs only cluster-admin on the management cluster, since it snapshots etcd directly
       correct: false
-    - text: velero backup create with a label selector for the control plane namespace
+    - text: velero backup create with a label selector on the control plane namespace; it needs a standalone Velero install, since OADP does not support hosted clusters at all
       correct: false
-    - text: hcp create etcd-snapshot, which wraps OADP internally
+    - text: hcp create etcd-snapshot with --hc-name; it needs the HCPEtcdBackup feature gate and writes the snapshot to a PVC in the control plane namespace
       correct: false
   source: docs/content/how-to/disaster-recovery/dr-cli.md
   why: |
@@ -447,13 +448,13 @@
     During an etcd restore, an administrator needs HyperShift to stop
     reconciling a HostedCluster. What do they set?
   options:
-    - text: spec.pausedUntil on the HostedCluster — either an RFC3339 timestamp (pause until that date) or true (pause until the field is removed); the HostedControlPlane inherits it automatically
+    - text: spec.pausedUntil on the HostedCluster, set to an RFC3339 timestamp or to true; the HostedControlPlane inherits the field automatically
       correct: true
-    - text: Scale the HyperShift Operator deployment to zero temporarily
+    - text: Scale the HyperShift Operator deployment to zero; the CPO then stops reconciling too, because it waits on the operator for every HostedControlPlane change
       correct: false
-    - text: spec.pausedUntil on the NodePool, which cascades up to the HostedCluster
+    - text: spec.pausedUntil on each NodePool, set to a timestamp or to true; the HostedCluster controller inherits the pause from its NodePools
       correct: false
-    - text: Annotate the HostedCluster with paused=true
+    - text: The hypershift.openshift.io/paused annotation set to "true" on the HostedCluster; the HostedControlPlane picks up the annotation automatically
       correct: false
   source: docs/content/how-to/pause-reconciliation.md
   why: |

@@ -40,11 +40,11 @@
   options:
     - text: "server endpoint (konnectivity-server-local, 8090) for control-plane clients such as the KAS and the socks5/https proxies; cluster endpoint (konnectivity-server, 8091) for data-plane agents, exposed externally via Route, NodePort or LoadBalancer"
       correct: true
-    - text: "server endpoint (konnectivity-server, 8091) for data-plane agents; cluster endpoint (konnectivity-server-local, 8090) for the KAS"
+    - text: "server endpoint (konnectivity-server, 8091) for data-plane agents, exposed externally via Route, NodePort or LoadBalancer; cluster endpoint (konnectivity-server-local, 8090) for the KAS, the socks5/https proxies and the other control-plane clients"
       correct: false
-    - text: "both endpoints go through the management cluster's ingress Route; only the port differs"
+    - text: "server endpoint (konnectivity-server-local, 8090) for the KAS only; cluster endpoint (konnectivity-server, 8091) shared by the socks5/https proxies and data-plane agents, both reached through the management ingress Route"
       correct: false
-    - text: "the cluster endpoint lives in the guest cluster and is used only by the guest's OVN-Kubernetes control plane"
+    - text: "cluster endpoint (konnectivity-server, 8091) runs in the guest kube-system namespace for OVN-Kubernetes; server endpoint (konnectivity-server-local, 8090) serves the KAS and agents, exposed via Route or NodePort"
       correct: false
   source: docs/content/reference/konnectivity.md
   why: |
@@ -96,13 +96,13 @@
     Konnectivity from Route to LoadBalancer on a running HostedCluster. What
     does the HyperShift API allow?
   options:
-    - text: "Nothing in place: spec.services is immutable via CEL (self.services == oldSelf.services) on every platform except IBMCloud, so the HostedCluster must be recreated to change Konnectivity's publishing strategy"
+    - text: "Nothing in place: spec.services is immutable via CEL (self.services == oldSelf.services) on every platform except IBMCloud, so the HostedCluster must be recreated to change Konnectivity publishing"
       correct: true
-    - text: "Any service can be republished while the HostedCluster is paused"
+    - text: "Only while paused: setting spec.pausedUntil suspends the CEL immutability check on spec.services, so Konnectivity can be republished as LoadBalancer before resuming"
       correct: false
-    - text: "Only Konnectivity is mutable; APIServer, OAuthServer and Ignition are immutable"
+    - text: "Konnectivity only: the CEL rule (self.services == oldSelf.services) exempts the Konnectivity entry, while APIServer, OAuthServer and Ignition stay immutable everywhere"
       correct: false
-    - text: "The strategy is mutable, but only in the Route to LoadBalancer direction"
+    - text: "One direction only: a Route entry may move to LoadBalancer or NodePort in place, but going from LoadBalancer back to Route requires recreating the HostedCluster"
       correct: false
   source: api/hypershift/v1beta1/hostedcluster_types.go
   why: |

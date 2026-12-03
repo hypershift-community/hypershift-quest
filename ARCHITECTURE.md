@@ -445,6 +445,12 @@ non-empty question/why/source, the board's 1..24 tiles, and:
 - non-mcq: a rubric with non-empty `must_cover`, well-formed
   `common_mistakes`, and no options.
 
+It also prints warnings, which do not fail the run, for the classic
+multiple-choice giveaway of answer length: a single-answer card whose
+correct option is more than 20% longer than every distractor, and a bank
+where the correct option is the longest in more than 40% of single-answer
+cards.
+
 `source` paths are relative to `openshift/hypershift`; existence is
 checked only when a checkout is supplied (`make lint
 HS_ROOT=/path/to/hs-main`, or `--hs-root`). Without one, the script says

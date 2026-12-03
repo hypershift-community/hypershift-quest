@@ -52,13 +52,13 @@
     What is the default NodePool `spec.management.upgradeType`, and what
     does the alternative do?
   options:
-    - text: Replace (default) — new machines are created with the new config and old ones deleted; InPlace updates existing machines without replacing them
+    - text: Replace (default) — new machines are created with the new config and old ones removed; InPlace updates the existing machines without replacing them
       correct: true
-    - text: InPlace (default) — existing machines are updated in place; Replace creates new machines
+    - text: InPlace (default) — an in-place upgrader patches existing nodes respecting maxUnavailable; Replace provisions fresh instances and deletes the old ones
       correct: false
-    - text: Replace means rebooting nodes to apply new MachineConfigs
+    - text: Replace (default) — each node is drained and rebooted into the new MachineConfig on the same instance; InPlace skips the reboot and live-patches files
       correct: false
-    - text: upgradeType is ignored — the HostedCluster release always dictates node upgrades
+    - text: Neither is a default — upgradeType is informational; the HostedCluster release controller picks replace or patch per platform at upgrade time
       correct: false
   source: docs/content/getting-started/onboarding/data-plane.md
   why: |
@@ -117,13 +117,13 @@
     A NodePool has `spec.management.autoRepair` enabled and one node's
     NodeReady condition stays False. What happens, roughly when?
   options:
-    - text: The MachineHealthCheck marks the Machine unhealthy after several minutes (about 8 on cloud platforms, 16 on Agent/None) and deletes it; CAPI creates a replacement, bounded by MaxUnhealthy
+    - text: The MachineHealthCheck marks the Machine unhealthy after a timeout (8 min on cloud, 16 on Agent/None) and deletes it; CAPI replaces it, bounded by MaxUnhealthy
       correct: true
-    - text: The NodePool controller immediately deletes the node's Machine
+    - text: The NodePool controller sees NodeReady=False on its next reconcile and immediately deletes the Machine, bypassing MaxUnhealthy so the whole pool heals faster
       correct: false
-    - text: The MachineHealthCheck reboots the machine in place
+    - text: The MachineHealthCheck waits about 8 minutes, then reboots the instance in place through the infrastructure provider, keeping the same Machine object and node name
       correct: false
-    - text: Nothing happens automatically; repair requires manual intervention
+    - text: Nothing automatic — autoRepair only sets an Unhealthy condition on the NodePool; an admin deletes the Machine so CAPI recreates it
       correct: false
   source: docs/content/getting-started/onboarding/data-plane.md
   why: |
@@ -265,13 +265,13 @@
     A team wants to add a label to all existing nodes of a NodePool
     without replacing them. What happens when they set spec.nodeLabels?
   options:
-    - text: nodeLabels — like taints, drain timeouts, replicas and rollingUpdate parameters — propagates in-place to existing Machines, with no rollout
+    - text: Like taints and drain timeouts, nodeLabels is propagated in-place to the existing Machine objects, so no rollout is triggered
       correct: true
-    - text: nodeLabels changes the config hash and rolls out all nodes
+    - text: nodeLabels feeds the NodePool config hash, so new token and userdata Secrets are minted and CAPI rolls out every node in the pool
       correct: false
-    - text: nodeLabels is immutable after NodePool creation
+    - text: nodeLabels is immutable after creation, so the team must create a new NodePool with the label and scale the old one down to zero
       correct: false
-    - text: nodeLabels only applies to new nodes; existing ones must be replaced manually
+    - text: nodeLabels is only baked into ignition for new Machines; existing nodes keep their old labels until scaling or repair replaces them
       correct: false
   source: docs/content/reference/nodepool-rollouts.md
   why: |
@@ -331,13 +331,13 @@
     A NodePool shows UpdatingConfig=False and ConfigUpdatePending=True
     (ManagementConfigDrift). What does that combination mean?
   options:
-    - text: Management-side content changed without triggering a rollout — existing and replaced nodes keep the previous management-side configuration until the next spec-driven rollout, and no action is required
+    - text: Management-side content changed without a rollout; nodes keep the previous management config until the next spec-driven rollout, and no action is needed
       correct: true
-    - text: A config rollout just completed successfully
+    - text: A spec-driven config rollout just completed, and ConfigUpdatePending stays True until every new node reports the updated config hash
       correct: false
-    - text: A config rollout is currently in progress
+    - text: A config rollout is queued behind a version upgrade; nodes get replaced with the new management config as soon as UpdatingVersion clears
       correct: false
-    - text: The NodePool failed its last config rollout and needs manual intervention
+    - text: The last in-place config rollout failed while applying management-side content; inspect the MachineSet upgrade and NodePool events, then retry it manually
       correct: false
   source: docs/content/reference/nodepool-rollout-state-machine.md
   why: |
@@ -357,13 +357,13 @@
     Machines still show UpToDate=False and the MachineDeployment reports
     upToDateReplicas=0. Is the rollout incomplete?
   options:
-    - text: No — CAPI compares Node kubelet versions (for example v1.33.5) against Machine.spec.version, which HyperShift sets to the OCP release version (for example 4.20.3); judge completion by the NodePool conditions and NodePool.status.version instead
+    - text: No — CAPI compares the Node kubelet version (v1.33.5) with Machine.spec.version, which HyperShift sets to the OCP version (4.20.3); check NodePool conditions and status.version
       correct: true
-    - text: Yes — the rollout will restart until CAPI reports UpToDate
+    - text: Yes — HyperShift waits for upToDateReplicas to equal the desired replicas before it marks a Replace rollout complete, so the old MachineSet is still draining its remaining Machines
       correct: false
-    - text: Yes — you must patch Machine.spec.version to the kubelet version
+    - text: Yes — the Machines still reference the previous bootstrap dataSecretName, so CAPI keeps rolling them until Machine.spec.version is patched to match
       correct: false
-    - text: No — but the nodes must be rebooted for the condition to clear
+    - text: No — but the condition stays stale until each kubelet restarts; reboot the new nodes once and CAPI recomputes UpToDate and upToDateReplicas
       correct: false
   source: docs/content/reference/nodepool-rollouts.md
   why: |

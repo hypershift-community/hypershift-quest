@@ -5,6 +5,11 @@ Checks: YAML parses; ids unique; topics, formats and depths valid; mcq
 questions have 2-4 options with at least one correct; non-mcq questions
 have a rubric with must_cover; every question has a why and a source.
 
+Warnings (printed, not failures): a single-answer mcq whose correct option
+is more than 20% longer than every distractor, and a bank where the correct
+option is the longest in more than 40% of single-answer mcq cards. Answer
+length is the classic multiple-choice giveaway ("pick the longest").
+
 Source paths are relative to the openshift/hypershift repository, so
 existence is only checked when a checkout is provided:
 
@@ -16,6 +21,9 @@ import glob
 import argparse
 import yaml
 
+LENGTH_TELL_RATIO = 1.2   # correct vs. longest distractor, per card
+LONGEST_SHARE_MAX = 0.4   # share of cards where the correct option is longest
+
 TOPICS = {"architecture", "networking", "data-plane", "control-plane", "lifecycle", "kubevirt"}
 FORMATS = {"mcq", "explain", "code", "scenario"}
 
@@ -26,7 +34,8 @@ def main():
     ap.add_argument("--hs-root", default=os.environ.get("HS_ROOT", ""))
     args = ap.parse_args()
 
-    errors = []
+    errors, warnings = [], []
+    single_mcq, longest_correct = 0, 0
     questions, ids = [], set()
     files = sorted(glob.glob(os.path.join(args.bank_dir, "*.yaml")))
     if not files:
@@ -79,6 +88,15 @@ def main():
             ncorrect = sum(1 for o in opts if o.get("correct"))
             if ncorrect < 1:
                 errors.append(f"{qid}: mcq has no correct option")
+            if ncorrect == 1 and len(opts) >= 2:
+                right = max(len(str(o.get("text", ""))) for o in opts if o.get("correct"))
+                wrong = max(len(str(o.get("text", ""))) for o in opts if not o.get("correct"))
+                single_mcq += 1
+                longest_correct += right > wrong
+                if wrong and right > LENGTH_TELL_RATIO * wrong:
+                    warnings.append(
+                        f"{qid}: correct option is {right / wrong:.1f}x the longest"
+                        " distractor — length gives the answer away")
             if ncorrect > 1 and "select all" not in q.get("question", "").lower():
                 # The UI renders a multi-select lock-in for these rounds;
                 # the prompt must say so, so the wire `multi` flag reveals
@@ -107,6 +125,14 @@ def main():
     hs_note = f" (sources checked against {args.hs_root})" if args.hs_root \
         else " (source existence NOT checked — pass --hs-root or set HS_ROOT)"
     print(f"{len(questions)} questions across {len(files)} files{hs_note}")
+    if single_mcq and longest_correct / single_mcq > LONGEST_SHARE_MAX:
+        warnings.append(
+            f"bank: the correct option is the longest in {longest_correct}/{single_mcq}"
+            f" single-answer mcq cards (target: at most {LONGEST_SHARE_MAX:.0%})")
+    if warnings:
+        print(f"\nWARN ({len(warnings)}):")
+        for w in warnings:
+            print(f"  - {w}")
     if errors:
         print(f"\nFAIL ({len(errors)}):")
         for e in errors:

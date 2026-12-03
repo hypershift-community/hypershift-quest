@@ -31,13 +31,13 @@
     Which statement about the HostedCluster (HC) and HostedControlPlane (HCP)
     resources is correct?
   options:
-    - text: HC is the user-facing CR in the user's namespace; HCP is created by the HC controller and lives in the control plane namespace
+    - text: HC is the user-facing CR in the user's namespace; the HC controller creates the HCP in the control plane namespace
       correct: true
-    - text: Both live in the control plane namespace; HC is created by the CPO
+    - text: HCP is the user-facing CR in the user's namespace; the CPO derives an HC from it in the control plane namespace
       correct: false
-    - text: HCP is the user-facing CR; HC is internal to the control plane
+    - text: Both live in the control plane namespace; the HyperShift Operator creates the HC and the CPO creates the HCP from it
       correct: false
-    - text: HC lives in the hypershift namespace next to the HyperShift Operator
+    - text: HC lives in the hypershift namespace next to the HyperShift Operator; the HCP lives in the user's namespace beside its NodePools
       correct: false
   source: docs/content/getting-started/onboarding/key-concepts.md
   why: |
@@ -270,13 +270,13 @@
     A team rotates registry credentials. Which change to the pull secret
     configuration triggers a NodePool rollout?
   options:
-    - text: Changing the name of the Secret referenced by HostedCluster.spec.pullSecret (or additionalTrustBundle) triggers a rollout across all NodePools; changing only the Secret's content does not
+    - text: Pointing HostedCluster.spec.pullSecret at a differently named Secret rolls out all NodePools; editing the Secret's content in place does not
       correct: true
-    - text: Any change to the Secret's content triggers a rollout
+    - text: Editing the Secret's .dockerconfigjson content rolls out all NodePools; renaming the referenced Secret alone is ignored until the next upgrade
       correct: false
-    - text: Neither triggers a rollout — pull secrets are never part of node configuration
+    - text: Neither — credentials reach nodes only through the global-pull-secret-syncer DaemonSet, so pull secret changes never roll NodePools
       correct: false
-    - text: Only NodePool-owned fields can trigger rollouts, never HostedCluster fields
+    - text: Only NodePool-owned fields roll nodes, so the new pull secret must also be referenced from each NodePool's spec.config to take effect
       correct: false
   source: docs/content/reference/nodepool-rollouts.md
   why: |
@@ -316,13 +316,13 @@
     registry without management cluster admin help. What do they do, and
     how do registry conflicts resolve?
   options:
-    - text: Create additional-pull-secret in the guest's kube-system; HCCO merges it with the HostedCluster pull secret into global-pull-secret — the original wins on conflicting registry entries, so use namespace-specific entries like quay.io/mycompany
+    - text: Create additional-pull-secret in the guest's kube-system; HCCO merges it into global-pull-secret, and the original pull secret wins on conflicting registries
       correct: true
-    - text: Ask the management cluster admin to edit HostedCluster.spec.pullSecret — it is the only merge point
+    - text: Create additional-pull-secret in the guest's kube-system; HCCO merges it into global-pull-secret, and the additional secret wins on conflicting registries
       correct: false
-    - text: Create additional-pull-secret in the guest's openshift-config namespace, where it replaces the pull secret
+    - text: Create additional-pull-secret in the guest's openshift-config; HCCO replaces the original pull secret with it on every node
       correct: false
-    - text: Patch the DaemonSet directly with the new credentials
+    - text: Ask the management cluster admin to edit HostedCluster.spec.pullSecret, because the guest has no supported way to add registry credentials
       correct: false
   source: docs/content/how-to/common/global-pull-secret.md
   why: |
@@ -339,13 +339,13 @@
     On which nodes does the global-pull-secret-syncer DaemonSet actually
     run?
   options:
-    - text: AWS and Azure Replace NodePool workers (labeled hypershift.openshift.io/nodepool-globalps-enabled=true) and Karpenter nodes (karpenter.sh/nodepool) — not InPlace (Machine Config Daemon conflict) and not other platforms by default
+    - text: AWS and Azure Replace NodePool workers plus Karpenter nodes; not InPlace NodePools, and not other platforms by default
       correct: true
-    - text: All worker nodes on every platform
+    - text: Replace and InPlace NodePool workers on every platform, but not Karpenter nodes, which manage kubelet credentials themselves
       correct: false
-    - text: Only Karpenter nodes; Replace NodePools use a different mechanism
+    - text: Only InPlace NodePool workers, where the Machine Config Daemon hands kubelet config.json ownership to the syncer
       correct: false
-    - text: All nodes except bare metal
+    - text: Every worker except KubeVirt and Agent nodes, whose kubelet credentials come only from ignition, plus Karpenter nodes
       correct: false
   source: docs/content/how-to/common/global-pull-secret.md
   why: |
@@ -402,13 +402,13 @@
     An OCP component team wants to test the TLSAdherence feature gate
     inside their hosted cluster. What do they set?
   options:
-    - text: Set spec.configuration.featureGate.featureSet to TechPreviewNoUpgrade on the HostedCluster — the hosted cluster gate system — and verify via the feature-gate ConfigMap in the HCP namespace
+    - text: Set spec.configuration.featureGate.featureSet to TechPreviewNoUpgrade on the HostedCluster
       correct: true
-    - text: Reinstall the HyperShift Operator with --tech-preview-no-upgrade
+    - text: Reinstall the HyperShift Operator on the management cluster with --tech-preview-no-upgrade
       correct: false
-    - text: An entry in spec.capabilities on the HostedCluster
+    - text: Add TLSAdherence to spec.capabilities.enabled on the HostedCluster and let the CPO roll out
       correct: false
-    - text: A featureGate entry on the NodePool
+    - text: Set HYPERSHIFT_FEATURESET=TechPreviewNoUpgrade on the hosted cluster's Control Plane Operator
       correct: false
   source: docs/content/how-to/feature-gates.md
   why: |

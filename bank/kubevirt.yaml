@@ -7,13 +7,13 @@
     On the KubeVirt platform, what physically is a hosted cluster's worker
     node?
   options:
-    - text: A virtual machine running as a pod (via virt-launcher) on an OpenShift cluster with KubeVirt
+    - text: A KubeVirt VM running inside a virt-launcher pod on an OpenShift infrastructure cluster
       correct: true
-    - text: An EC2-like instance in a cloud account
+    - text: An EC2-style instance that the KubeVirt CAPI provider launches in the hosting cloud account
       correct: false
-    - text: A bare-metal host booted via the Agent platform
+    - text: A bare-metal host provisioned by Metal3 from BareMetalHost CRs, as on the Agent platform
       correct: false
-    - text: A plain container — KubeVirt skips virtualization for workers
+    - text: A plain container on the infra cluster, since KubeVirt skips virtualization for worker nodes
       correct: false
   source: docs/content/getting-started/onboarding/platforms.md
   why: |
@@ -50,11 +50,11 @@
   options:
     - text: None — the infrastructure cluster itself is the infrastructure; its access is what matters
       correct: true
-    - text: AWS access keys, like every other platform
+    - text: A cloud provider credentials secret, such as AWS access keys, referenced from the platform spec
       correct: false
-    - text: An Azure service principal
+    - text: A per-VM kubevirt.io API token issued by virt-api and rotated by the HyperShift Operator
       correct: false
-    - text: A per-VM kubevirt.io API token
+    - text: A cloud service-account key for kubevirt-ccm so it can provision LoadBalancer Services
       correct: false
   source: docs/content/getting-started/onboarding/platforms.md
   why: |
@@ -110,13 +110,13 @@
   question: |
     Which statement about CAPI on the KubeVirt platform is correct?
   options:
-    - text: KubeVirt uses CAPI like other platforms — the NodePool results in a MachineDeployment with a KubeVirt machine template, and the platform reconciles a KubevirtCluster infra CR
+    - text: KubeVirt uses CAPI like other platforms — NodePools render MachineDeployments with KubeVirt machine templates, and a KubevirtCluster infra CR is reconciled
       correct: true
-    - text: KubeVirt bypasses CAPI entirely — the CPO creates VirtualMachines directly
+    - text: KubeVirt bypasses CAPI entirely — the control-plane-operator creates VirtualMachines directly from each NodePool's replica count
       correct: false
-    - text: KubeVirt reuses the AWS provider with EC2-backed VMs
+    - text: KubeVirt uses CAPI only for the cluster object — a KubevirtCluster is reconciled, but the HyperShift Operator creates worker VMs itself
       correct: false
-    - text: CAPI is only used on the Agent platform
+    - text: CAPI is used only on cloud platforms such as AWS and Azure — KubeVirt worker VMs are created and replaced by the kubevirt-ccm
       correct: false
   source: hypershift-operator/controllers/hostedcluster/internal/platform/kubevirt/kubevirt.go
   why: |
@@ -154,13 +154,13 @@
     A KubeVirt HostedCluster is created without a baseDomain. What does
     HyperShift automatically set up for guest ingress?
   options:
-    - text: A wildcard passthrough Route, a selector-less ClusterIP Service targeting the guest router's HTTPS NodePort, and EndpointSlices (managed by the Machine controller) pointing at VM machineNetwork IPs
+    - text: A wildcard passthrough Route, a selector-less ClusterIP Service targeting the guest router's HTTPS NodePort, and EndpointSlices to the VMs' machineNetwork IPs
       correct: true
-    - text: Nothing — ingress must always be configured manually with a LoadBalancer and DNS
+    - text: Nothing automatic — the user must create a LoadBalancer Service, its EndpointSlices and the wildcard *.apps DNS records before any guest ingress works
       correct: false
-    - text: A cloud load balancer, as on AWS
+    - text: A MetalLB LoadBalancer Service per guest router on the infra cluster, plus a wildcard *.apps DNS record that external-dns publishes for it
       correct: false
-    - text: MetalLB with an address pool
+    - text: An edge-terminated wildcard Route whose Service uses a pod selector matching the virt-launcher pods on the guest router's HTTP NodePort
       correct: false
   source: docs/content/how-to/kubevirt/ingress-and-dns.md
   why: |
@@ -201,13 +201,13 @@
     hosting and guest clusters turn out to use the same cluster network
     CIDR. What should have been done?
   options:
-    - text: Pick a non-overlapping CIDR for the guest at creation time (--cluster-cidr) — HCP's default (10.132.0.0/14) is offset from typical OCP ranges but must be checked against the hosting cluster's network
+    - text: Choose a guest cluster CIDR that does not overlap the hosting cluster's clusterNetwork, set with --cluster-cidr at creation time
       correct: true
-    - text: Nothing — CIDR overlap is harmless because VMs are isolated
+    - text: Change only the guest's --service-cidr — the cluster network can safely match because guest pods run inside the isolated worker VMs
       correct: false
-    - text: Recreate the VMs with different MAC addresses
+    - text: Keep both on the same CIDR and point the guest's DNS operator at the hosting cluster's CoreDNS as an upstream resolver
       correct: false
-    - text: Attach the VMs to the pod network only
+    - text: Recreate the worker VMs with new MAC addresses so the infra cluster's OVN stops conflating guest and host traffic
       correct: false
   source: docs/content/how-to/kubevirt/configuring-network.md
   why: |
