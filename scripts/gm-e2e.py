@@ -378,8 +378,8 @@ def scenario_happy_once():
     assert not by["Bob"]["correct"] and by["Bob"]["gained"] == half, by["Bob"]
     assert CORRECTION_TEXT in by["Bob"]["feedback"], by["Bob"]
     players = {p["name"]: p for p in st["players"]}
-    assert players["Alice"]["tile"] >= 2, players["Alice"]
-    assert players["Bob"]["tile"] == 0, players["Bob"]
+    assert players["Alice"]["tile"] >= 3, players["Alice"]
+    assert players["Bob"]["tile"] == 1, players["Bob"]
     assert "advanced to the next" not in proc.stdout, \
         "--once advanced past the reveal"
 
@@ -406,7 +406,7 @@ def scenario_partial():
     assert by["Alice"]["gained"] == expected, (by["Alice"], expected)
     assert not by["Alice"]["correct"], by["Alice"]
     players = {p["name"]: p for p in st["players"]}
-    assert players["Alice"]["tile"] == 0, players["Alice"]
+    assert players["Alice"]["tile"] == 1, players["Alice"]
 
 
 def scenario_continuous():
@@ -431,8 +431,8 @@ def scenario_continuous():
         assert proc.returncode == 0, out + err
         assert "Game over." in out, out
         players = {p["name"]: p for p in st["players"]}
-        assert players["Alice"]["tile"] >= 2 and players["Alice"]["score"] > 0
-        assert players["Bob"]["tile"] == 0 and players["Bob"]["score"] == 0
+        assert players["Alice"]["tile"] >= 3 and players["Alice"]["score"] > 0
+        assert players["Bob"]["tile"] == 1 and players["Bob"]["score"] == 0
     finally:
         if proc.poll() is None:
             proc.kill()

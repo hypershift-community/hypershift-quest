@@ -366,7 +366,7 @@ func (r *Room) join(name string) (any, error) {
 		return nil, fmt.Errorf("this solo run already has its player")
 	}
 	id := randomID("p")
-	r.players[id] = &Player{ID: id, Name: name}
+	r.players[id] = &Player{ID: id, Name: name, Tile: 1}
 	r.order = append(r.order, id)
 	r.broadcast()
 	return map[string]string{"playerId": id, "code": r.Code}, nil

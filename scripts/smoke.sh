@@ -335,8 +335,8 @@ if MODE == "mcq":
     assert by["Smoke One"]["correct"] and by["Smoke One"]["gained"] > 0
     assert not by["Smoke Two"]["correct"]
     players = {p["name"]: p for p in st["players"]}
-    assert players["Smoke One"]["tile"] >= 2 and players["Smoke One"]["score"] > 0
-    assert players["Smoke Two"]["tile"] == 0
+    assert players["Smoke One"]["tile"] >= 3 and players["Smoke One"]["score"] > 0
+    assert players["Smoke Two"]["tile"] == 1
     try:
         call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": correct_ids})
         sys.exit("double answer accepted")
@@ -398,8 +398,8 @@ elif MODE == "open":
     assert by["Smoke One"]["correct"] and by["Smoke One"]["feedback"].startswith("hit 4/4")
     assert not by["Smoke Two"]["correct"] and by["Smoke Two"]["gained"] == base // 2
     players = {p["name"]: p for p in st["players"]}
-    assert players["Smoke One"]["tile"] >= 2, "full credit must advance the token"
-    assert players["Smoke Two"]["tile"] == 0, "half credit must not advance"
+    assert players["Smoke One"]["tile"] >= 3, "full credit must advance the token"
+    assert players["Smoke Two"]["tile"] == 1, "half credit must not advance"
     print("SMOKE OK (open): grading phase, rubric queue, grades, feedback reveal")
 
 elif MODE == "seconds":
@@ -484,8 +484,8 @@ else:
     else:
         assert by["Smoke Two"]["correct"] and by["Smoke Two"]["gained"] >= base, by["Smoke Two"]
     players = {p["name"]: p for p in st["players"]}
-    assert players["Smoke One"]["tile"] >= 2, "full credit must advance"
-    assert (players["Smoke Two"]["tile"] == 0) == has_common, \
+    assert players["Smoke One"]["tile"] >= 3, "full credit must advance"
+    assert (players["Smoke Two"]["tile"] == 1) == has_common, \
         "only the capped (half-credit) answer must stay put"
 
     records = [json.loads(line) for line in open(PROMPT_LOG) if line.strip()]

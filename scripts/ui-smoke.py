@@ -185,6 +185,10 @@ SOLO_DRIVER = DRIVER_HEAD + """
         return mark(false, "solo room code missing: " + text.slice(0, 160));
       if (!text.includes("Your run"))
         return mark(false, "solo stats missing: " + text.slice(0, 160));
+      const token = document.querySelector(".token");
+      const tile = token && token.closest(".tile");
+      if (!token || !tile || !tile.textContent.includes("1 GO"))
+        return mark(false, "solo token not visible on the start tile");
       return mark(true, code);
     } catch (e) { return mark(false, String(e)); }
   })();
