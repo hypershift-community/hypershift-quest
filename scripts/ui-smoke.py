@@ -105,7 +105,7 @@ HOST_DRIVER = DRIVER_HEAD + """
         state = saved;
         return mark(false, "single-answer mcq rendered a lock button");
       }
-      draft = { key: "", ids: [], locked: false };
+      draft = { key: "", ids: [], locked: false, text: "" };
 
       // YAML literal blocks wrap prose at the authoring width. The
       // question must render as flowing text, not as hard line breaks.
@@ -121,6 +121,31 @@ HOST_DRIVER = DRIVER_HEAD + """
       if (!shownText.includes("first line second line"))
         return mark(false, "question text kept YAML line breaks: " +
                           JSON.stringify(shownText));
+
+      // An open-answer draft survives the full re-render triggered when
+      // another player locks in.
+      draft = { key: "", ids: [], locked: false, text: "" };
+      state = { code, phase: "question", round: 0, totalRounds: 1,
+        question: { format: "explain", multi: false, topic: "data-plane",
+          depth: 1, seconds: 120, text: "Why?", options: [] } };
+      const openOne = document.createElement("div");
+      openOne.innerHTML = questionBody(state.question, true);
+      document.body.appendChild(openOne);
+      wireAnswerControls(openOne, code, "pid");
+      const openArea = openOne.querySelector("#ans");
+      openArea.value = "half-typed answer";
+      openArea.dispatchEvent(new Event("input"));
+      const openTwo = document.createElement("div");
+      openTwo.innerHTML = questionBody(state.question, true);
+      document.body.appendChild(openTwo);
+      wireAnswerControls(openTwo, code, "pid");
+      const restored = openTwo.querySelector("#ans").value;
+      openOne.remove(); openTwo.remove();
+      draft = { key: "", ids: [], locked: false, text: "" };
+      state = saved;
+      if (restored !== "half-typed answer")
+        return mark(false, "open-answer draft lost on re-render: " +
+                          JSON.stringify(restored));
       return mark(true, code);
     } catch (e) { return mark(false, String(e)); }
   })();

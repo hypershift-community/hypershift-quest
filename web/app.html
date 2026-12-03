@@ -123,9 +123,9 @@ const CATS = ["architecture","networking","control-plane","data-plane","lifecycl
 const FORMAT_LABELS = { mcq: "MULTIPLE CHOICE", explain: "EXPLAIN WHY", code: "CODE READING", scenario: "SCENARIO" };
 const TOKEN_COLORS = ["#58a6ff","#3fb950","#bc8cff","#f0883e","#39c5cf","#ff7b72","#e3b341","#7ee787","#79c0ff","#ffa657"];
 let state = null, hostView = null, es = null, timerInt = null, introInt = null;
-// Multi-select mcq choices survive SSE re-renders (another player's answer
+// In-progress answers survive SSE re-renders (another player locking in
 // broadcasts a full snapshot and rebuilds the DOM): key is room:round.
-let draft = { key: "", ids: [], locked: false };
+let draft = { key: "", ids: [], locked: false, text: "" };
 
 const el = (html) => { const d = document.createElement("div"); d.innerHTML = html.trim(); return d.firstChild; };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -528,10 +528,10 @@ function optionClass(o) {
 // the player locks the set in, and open formats submit the textarea.
 function wireAnswerControls(main, code, playerId) {
   const q = state.question;
+  const key = `${code}:${state.round}`;
+  if (draft.key !== key) draft = { key, ids: [], locked: false, text: "" };
   const opts = [...main.querySelectorAll(".opt")];
   if (q.format === "mcq" && q.multi) {
-    const key = `${code}:${state.round}`;
-    if (draft.key !== key) draft = { key, ids: [], locked: false };
     const picked = new Set(draft.ids);
     const lock = main.querySelector("#send-mcq");
     opts.forEach(btn => {
@@ -574,15 +574,47 @@ function wireAnswerControls(main, code, playerId) {
     });
     return;
   }
+  const area = main.querySelector("#ans");
   const send = main.querySelector("#send");
-  if (send) send.onclick = async () => {
-    const t = main.querySelector("#ans").value.trim();
-    if (!t) return;
-    try {
-      await api(`/api/rooms/${code}/answer`, { playerId, text: t });
-      send.disabled = true; send.textContent = "Answer locked in ✓";
-    } catch (e) { /* already answered or timed out */ }
-  };
+  if (area) {
+    area.value = draft.text;
+    area.oninput = () => {
+      draft.text = area.value;
+      draft.selStart = area.selectionStart;
+      draft.selEnd = area.selectionEnd;
+    };
+    area.onfocus = () => { draft.focused = true; };
+    area.onblur = () => { draft.focused = false; };
+    if (draft.locked) area.disabled = true;
+    // A broadcast re-render while typing rebuilds the textarea; put the
+    // caret back where it was.
+    if (draft.focused && !draft.locked) {
+      area.focus();
+      try {
+        area.setSelectionRange(draft.selStart ?? area.value.length,
+                               draft.selEnd ?? area.value.length);
+      } catch (e) { /* selection unsupported */ }
+    }
+  }
+  if (send) {
+    if (draft.locked) {
+      send.disabled = true;
+      send.textContent = "Answer locked in ✓";
+    } else {
+      send.onclick = async () => {
+        const t = (area ? area.value : "").trim();
+        if (!t) return;
+        try {
+          await api(`/api/rooms/${code}/answer`, { playerId, text: t });
+          draft.locked = true;
+          draft.text = "";
+          draft.focused = false;
+          if (area) { area.disabled = true; area.value = ""; }
+          send.disabled = true; send.textContent = "Answer locked in ✓";
+        } catch (e) { /* already answered or timed out */ }
+      };
+    }
+  }
 }
 
 function startTimer() {
