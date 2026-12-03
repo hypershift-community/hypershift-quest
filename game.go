@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -134,14 +135,21 @@ func (h *Hub) Answer(r *http.Request) (any, error) {
 		return nil, err
 	}
 	var body struct {
-		PlayerID string `json:"playerId"`
-		OptionID int    `json:"optionId"`
-		Text     string `json:"text"`
+		PlayerID  string `json:"playerId"`
+		OptionID  int    `json:"optionId"`
+		OptionIDs []int  `json:"optionIds"`
+		Text      string `json:"text"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		return nil, fmt.Errorf("bad request body")
 	}
-	return nil, room.answer(body.PlayerID, body.OptionID, body.Text)
+	// Single-answer clients send optionId; multi-select clients send
+	// optionIds. Both end up in the same set-shaped answer.
+	optionIDs := body.OptionIDs
+	if len(optionIDs) == 0 && body.OptionID >= 0 {
+		optionIDs = []int{body.OptionID}
+	}
+	return nil, room.answer(body.PlayerID, optionIDs, body.Text)
 }
 
 func (h *Hub) HostAction(r *http.Request) (any, error) {
@@ -246,7 +254,7 @@ type Player struct {
 	LastCorrect   bool   `json:"lastCorrect"`
 	LastGained    int    `json:"lastGained"`
 	LastFeedback  string `json:"lastFeedback,omitempty"`
-	choice        int    // internal: option index chosen this round (mcq)
+	choice        []int  // internal: option indices chosen this round (mcq, sorted set)
 	answerText    string // internal: submitted text (open formats)
 	graded        bool   // internal: grade recorded for this round
 	gradeGained   int    // internal: points awarded by the grader
@@ -276,11 +284,11 @@ type Room struct {
 }
 
 type revealInfo struct {
-	Format    string         `json:"format"`
-	CorrectID int            `json:"correctId"` // -1 for open formats
-	Why       string         `json:"why"`
-	Source    string         `json:"source"`
-	Results   []playerResult `json:"results"`
+	Format     string         `json:"format"`
+	CorrectIDs []int          `json:"correctIds"` // empty for open formats
+	Why        string         `json:"why"`
+	Source     string         `json:"source"`
+	Results    []playerResult `json:"results"`
 }
 
 type playerResult struct {
@@ -421,7 +429,7 @@ func (r *Room) beginRoundLocked() {
 	}
 	for _, p := range r.players {
 		p.Answered, p.LastCorrect, p.LastGained, p.LastFeedback = false, false, 0, ""
-		p.choice, p.answerText = -1, ""
+		p.choice, p.answerText = nil, ""
 		p.graded, p.gradeGained, p.gradeFeedback = false, 0, ""
 	}
 	r.reveal = nil
@@ -450,7 +458,7 @@ func (r *Room) beginRoundLocked() {
 	})
 }
 
-func (r *Room) answer(playerID string, optionID int, text string) error {
+func (r *Room) answer(playerID string, optionIDs []int, text string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.touch()
@@ -472,10 +480,22 @@ func (r *Room) answer(playerID string, optionID int, text string) error {
 	}
 	q := r.deck[r.round]
 	if q.Format == "mcq" {
-		if optionID < 0 || optionID >= len(q.Options) {
-			return fmt.Errorf("no such option")
+		if len(optionIDs) == 0 {
+			return fmt.Errorf("an answer is required")
 		}
-		p.choice = optionID
+		picked := make([]int, 0, len(optionIDs))
+		seen := make(map[int]bool, len(optionIDs))
+		for _, id := range optionIDs {
+			if id < 0 || id >= len(q.Options) {
+				return fmt.Errorf("no such option")
+			}
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			picked = append(picked, id)
+		}
+		p.choice = picked
 	} else {
 		if len(text) == 0 {
 			return fmt.Errorf("an answer is required")
@@ -503,6 +523,38 @@ func (r *Room) allAnsweredLocked() bool {
 	return true
 }
 
+// correctOptionIDs returns the original indices of the correct options,
+// ascending. A question may have more than one (multi-select).
+func correctOptionIDs(q Question) []int {
+	ids := make([]int, 0, len(q.Options))
+	for i, o := range q.Options {
+		if o.Correct {
+			ids = append(ids, i)
+		}
+	}
+	return ids
+}
+
+// sameChoices reports whether two option-index sets are equal.
+func sameChoices(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	in := make(map[int]bool, len(a))
+	for _, id := range a {
+		in[id] = true
+	}
+	if len(in) != len(a) {
+		return false // duplicates
+	}
+	for _, id := range b {
+		if !in[id] {
+			return false
+		}
+	}
+	return true
+}
+
 // finishQuestionLocked ends the answering window: mcq rounds are graded
 // immediately; rubric rounds wait in the grading phase for the game
 // master (the host's Claude session, see skills/quest-gamemaster).
@@ -519,13 +571,7 @@ func (r *Room) finishQuestionLocked() {
 // moves to the reveal phase.
 func (r *Room) evaluateLocked() {
 	q := r.deck[r.round]
-	correctID := -1
-	for i, o := range q.Options {
-		if o.Correct {
-			correctID = i
-			break
-		}
-	}
+	correctIDs := correctOptionIDs(q)
 	total := float64(r.cfg.questionSeconds(q.Format))
 	remaining := time.Until(r.deadline).Seconds()
 	if remaining < 0 {
@@ -536,12 +582,12 @@ func (r *Room) evaluateLocked() {
 		frac = remaining / total
 	}
 
-	rev := &revealInfo{Format: "mcq", CorrectID: correctID, Why: q.Why, Source: q.Source,
+	rev := &revealInfo{Format: "mcq", CorrectIDs: correctIDs, Why: q.Why, Source: q.Source,
 		Results: make([]playerResult, 0, len(r.order))}
 	for _, id := range r.order {
 		p := r.players[id]
 		res := playerResult{Name: p.Name}
-		if p.Answered && p.choice == correctID {
+		if p.Answered && sameChoices(p.choice, correctIDs) {
 			p.Streak++
 			base := q.Depth * 10
 			speed := int(float64(base) * 0.5 * frac)
@@ -666,7 +712,7 @@ func (r *Room) completeGrading(hostID string) error {
 func (r *Room) completeGradingLocked() {
 	q := r.deck[r.round]
 	base := q.Depth * 10
-	rev := &revealInfo{Format: q.Format, CorrectID: -1, Why: q.Why, Source: q.Source,
+	rev := &revealInfo{Format: q.Format, CorrectIDs: []int{}, Why: q.Why, Source: q.Source,
 		Results: make([]playerResult, 0, len(r.order))}
 	for _, id := range r.order {
 		p := r.players[id]
@@ -788,6 +834,7 @@ type wireQuestion struct {
 	Format  string `json:"format"`
 	Text    string `json:"text"`
 	Seconds int    `json:"seconds"`
+	Multi   bool   `json:"multi,omitempty"` // more than one option is correct
 	Options []struct {
 		ID   int    `json:"id"`
 		Text string `json:"text"`
@@ -847,7 +894,8 @@ func (r *Room) stateLocked() map[string]any {
 	}
 	if r.phase == "question" || r.phase == "grading" || r.phase == "reveal" {
 		q := r.deck[r.round]
-		wq := &wireQuestion{Topic: q.Topic, Depth: q.Depth, Format: q.Format, Text: q.Question, Seconds: r.cfg.questionSeconds(q.Format)}
+		wq := &wireQuestion{Topic: q.Topic, Depth: q.Depth, Format: q.Format, Text: q.Question,
+			Seconds: r.cfg.questionSeconds(q.Format), Multi: len(correctOptionIDs(q)) > 1}
 		for _, orig := range r.optionOrder {
 			wq.Options = append(wq.Options, struct {
 				ID   int    `json:"id"`
@@ -880,19 +928,18 @@ func (r *Room) hostView(hostID string) (any, error) {
 	out := r.stateLocked()
 	if r.phase == "question" || r.phase == "grading" || r.phase == "reveal" {
 		q := r.deck[r.round]
-		correct := ""
-		for _, o := range q.Options {
-			if o.Correct {
-				correct = o.Text
-				break
-			}
+		correctIDs := correctOptionIDs(q)
+		correctTexts := make([]string, len(correctIDs))
+		for i, id := range correctIDs {
+			correctTexts[i] = q.Options[id].Text
 		}
 		out["host"] = map[string]any{
-			"id":      q.ID,
-			"correct": correct,
-			"why":     q.Why,
-			"source":  q.Source,
-			"rubric":  q.Rubric,
+			"id":         q.ID,
+			"correct":    strings.Join(correctTexts, "; "),
+			"correctIds": correctIDs,
+			"why":        q.Why,
+			"source":     q.Source,
+			"rubric":     q.Rubric,
 		}
 	}
 	return out, nil

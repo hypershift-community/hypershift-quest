@@ -46,7 +46,11 @@ lobby → question → ┬→ reveal → (host: next) → question … → finis
 ```
 
 - **mcq rounds** auto-grade when the deadline expires or everyone has
-  answered. **Rubric rounds** (explain, code, scenario) enter the `grading`
+  answered. A multiple-choice card with more than one correct option is a
+  select-all round: the wire question carries `multi: true`, the UI toggles
+  options and locks the set in, and grading compares the submitted set with
+  the correct set exactly (every correct option, nothing else — no partial
+  credit). **Rubric rounds** (explain, code, scenario) enter the `grading`
   phase: answer texts are held host-only, and the game master — the
   launcher's external orchestrator — fetches the queue, grades each
   submission in an isolated session, and completes the round, which
@@ -140,6 +144,10 @@ Authoring rules, inherited from the upstream skill and enforced by review:
   `scenario` are graded by the game master against `rubric.must_cover`
   (see `skills/quest-gamemaster/SKILL.md` for the proportional credit
   rules and the common-mistake cap).
+- A multi-correct `mcq` must say **"(Select all that apply.)"** in the
+  question text (lint enforces this) and is graded as an exact choice set.
+  This keeps the wire `multi` flag from revealing anything the prompt does
+  not already say.
 
 ### Where cards live
 

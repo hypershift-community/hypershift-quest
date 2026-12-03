@@ -76,8 +76,15 @@ def main():
             opts = q.get("options", [])
             if not 2 <= len(opts) <= 4:
                 errors.append(f"{qid}: mcq needs 2-4 options, has {len(opts)}")
-            if sum(1 for o in opts if o.get("correct")) < 1:
+            ncorrect = sum(1 for o in opts if o.get("correct"))
+            if ncorrect < 1:
                 errors.append(f"{qid}: mcq has no correct option")
+            if ncorrect > 1 and "select all" not in q.get("question", "").lower():
+                # The UI renders a multi-select lock-in for these rounds;
+                # the prompt must say so, so the wire `multi` flag reveals
+                # nothing the player cannot already read.
+                errors.append(
+                    f"{qid}: multi-correct mcq must say 'Select all that apply.'")
         else:
             rubric = q.get("rubric") or {}
             if not rubric.get("must_cover"):

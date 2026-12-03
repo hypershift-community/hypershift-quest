@@ -62,6 +62,39 @@ addr = "127.0.0.1:$PORT"
 intro_seconds = 5
 formats = ["mcq"]
 EOF
+# A one-card bank with two correct options, so the multi-select path is
+# exercised deterministically rather than by whichever card the shuffled
+# embedded deck happens to deal.
+mkdir -p "$DIR/multi-bank"
+cat > "$DIR/multi-bank/multi.yaml" <<'EOF'
+- id: smoke-multi
+  topic: architecture
+  depth: 2
+  format: mcq
+  question: |
+    Which of these are correct? (Select all that apply.)
+  options:
+    - text: Alpha
+      correct: true
+    - text: Beta
+      correct: true
+    - text: Gamma
+      correct: false
+    - text: Delta
+      correct: false
+  source: ARCHITECTURE.md
+  why: |
+    Alpha and Beta are both correct; Gamma and Delta are not.
+EOF
+cat > "$DIR/multi.toml" <<EOF
+addr = "127.0.0.1:$PORT"
+[game]
+intro_seconds = 0
+rounds = 1
+formats = ["mcq"]
+[bank]
+path = "$DIR/multi-bank"
+EOF
 cat > "$DIR/solo.toml" <<EOF
 addr = "127.0.0.1:$PORT"
 [game]
@@ -146,7 +179,7 @@ def call(path, body=None):
             B + path, json.dumps(body).encode(), {"Content-Type": "application/json"}))
     return json.loads(r.read())
 
-LEAKS = ('"correct": true', '"correct":true', '"correctid"', '"rubric"', 'answertext')
+LEAKS = ('"correct": true', '"correct":true', '"correctid', '"rubric"', 'answertext')
 
 if MODE == "solo":
     solo = call("/api/solo", {})
@@ -175,11 +208,11 @@ if MODE == "solo":
         assert leak not in blob, f"leak in solo state: {leak}"
 
     hv = call(f"/api/rooms/{code}/hostview?hostId={host_id}")
-    correct_id = next(o["id"] for o in q["options"]
-                      if o["text"] == hv["host"]["correct"])
-    call(f"/api/rooms/{code}/answer", {"playerId": p, "optionId": correct_id})
+    correct_ids = hv["host"]["correctIds"]
+    assert correct_ids, "host view lacks the answer"
+    call(f"/api/rooms/{code}/answer", {"playerId": p, "optionIds": correct_ids})
     st = call(f"/api/rooms/{code}/state")
-    assert st["phase"] == "reveal" and st["reveal"]["correctId"] == correct_id
+    assert st["phase"] == "reveal" and st["reveal"]["correctIds"] == correct_ids
     call(f"/api/rooms/{code}/solo/next", {"playerId": p})
     st = call(f"/api/rooms/{code}/state")
     assert st["phase"] == "finished", st["phase"]
@@ -272,7 +305,7 @@ st = call(f"/api/rooms/{code}/state")
 assert st["phase"] == "question", st["phase"]
 q = st["question"]
 blob = json.dumps(st).lower()
-for leak in ('"correct": true', '"correct":true', '"correctid"', '"rubric"', 'answertext'):
+for leak in ('"correct": true', '"correct":true', '"correctid', '"rubric"', 'answertext'):
     assert leak not in blob, f"leak in public state: {leak}"
 
 # host-only endpoints reject bad keys
@@ -288,15 +321,15 @@ if MODE == "mcq":
     assert q["format"] == "mcq" and len(q["options"]) >= 2
     assert q["seconds"] == 30, q["seconds"]
     hv = call(f"/api/rooms/{code}/hostview?hostId={host_id}")
-    assert hv["host"]["correct"], "host view lacks the answer"
-    correct_id = next(o["id"] for o in q["options"] if o["text"] == hv["host"]["correct"])
-    wrong_id = next(o["id"] for o in q["options"] if o["id"] != correct_id)
-    call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionId": correct_id})
+    correct_ids = hv["host"]["correctIds"]
+    assert correct_ids, "host view lacks the answer"
+    wrong_id = next(o["id"] for o in q["options"] if o["id"] not in correct_ids)
+    call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": correct_ids})
     call(f"/api/rooms/{code}/answer", {"playerId": p2, "optionId": wrong_id})
     st = call(f"/api/rooms/{code}/state")
     assert st["phase"] == "reveal", st["phase"]
     rev = st["reveal"]
-    assert rev["format"] == "mcq" and rev["correctId"] == correct_id
+    assert rev["format"] == "mcq" and rev["correctIds"] == correct_ids
     assert rev["why"] and rev["source"]
     by = {r["name"]: r for r in rev["results"]}
     assert by["Smoke One"]["correct"] and by["Smoke One"]["gained"] > 0
@@ -305,7 +338,7 @@ if MODE == "mcq":
     assert players["Smoke One"]["tile"] >= 2 and players["Smoke One"]["score"] > 0
     assert players["Smoke Two"]["tile"] == 0
     try:
-        call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionId": correct_id})
+        call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": correct_ids})
         sys.exit("double answer accepted")
     except urllib.error.HTTPError:
         pass
@@ -313,6 +346,24 @@ if MODE == "mcq":
     st = call(f"/api/rooms/{code}/state")
     assert st["phase"] == "question" and st["round"] == 1
     print("SMOKE OK (mcq): auto-grade, scoring, tiles, no leak, advance")
+
+elif MODE == "multi":
+    assert q["format"] == "mcq", q["format"]
+    assert q.get("multi") is True, "multi-select flag missing from the wire question"
+    hv = call(f"/api/rooms/{code}/hostview?hostId={host_id}")
+    correct_ids = hv["host"]["correctIds"]
+    assert sorted(correct_ids) == [0, 1], correct_ids
+    # A proper subset is not the full answer; the complete set is.
+    call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": correct_ids[:1]})
+    call(f"/api/rooms/{code}/answer", {"playerId": p2, "optionIds": correct_ids})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal", st["phase"]
+    rev = st["reveal"]
+    assert sorted(rev["correctIds"]) == [0, 1], rev["correctIds"]
+    by = {r["name"]: r for r in rev["results"]}
+    assert not by["Smoke One"]["correct"], "a subset of the correct set was accepted"
+    assert by["Smoke Two"]["correct"], "the complete set was not accepted"
+    print("SMOKE OK (multi): select-all answers grade as a set")
 
 elif MODE == "open":
     assert q["format"] != "mcq", "expected an open-format round"
@@ -342,7 +393,7 @@ elif MODE == "open":
     st = call(f"/api/rooms/{code}/state")
     assert st["phase"] == "reveal", st["phase"]
     rev = st["reveal"]
-    assert rev["format"] != "mcq" and rev["correctId"] == -1
+    assert rev["format"] != "mcq" and not rev["correctIds"]
     by = {r["name"]: r for r in rev["results"]}
     assert by["Smoke One"]["correct"] and by["Smoke One"]["feedback"].startswith("hit 4/4")
     assert not by["Smoke Two"]["correct"] and by["Smoke Two"]["gained"] == base // 2
@@ -360,10 +411,9 @@ elif MODE == "timer":
     assert q["format"] == "mcq", q["format"]
     r1_deadline = st["deadlineMs"] / 1000.0
     hv = call(f"/api/rooms/{code}/hostview?hostId={host_id}")
-    correct_id = next(o["id"] for o in q["options"]
-                      if o["text"] == hv["host"]["correct"])
-    wrong_id = next(o["id"] for o in q["options"] if o["id"] != correct_id)
-    call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionId": correct_id})
+    correct_ids = hv["host"]["correctIds"]
+    wrong_id = next(o["id"] for o in q["options"] if o["id"] not in correct_ids)
+    call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": correct_ids})
     call(f"/api/rooms/{code}/answer", {"playerId": p2, "optionId": wrong_id})
     st = call(f"/api/rooms/{code}/state")
     assert st["phase"] == "reveal", st["phase"]
@@ -475,6 +525,7 @@ PYEOF
 }
 
 run_phase "$DIR/mcq.toml" mcq
+run_phase "$DIR/multi.toml" multi
 run_phase "$DIR/open.toml" open
 run_phase "$DIR/seconds.toml" seconds
 run_phase "$DIR/timer.toml" timer

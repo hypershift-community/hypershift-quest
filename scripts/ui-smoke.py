@@ -58,7 +58,8 @@ HOST_DRIVER = DRIVER_HEAD + """
       const text = document.getElementById("app").innerText || "";
       if (!code) return mark(false, "room not created");
       if (!text.includes("game-master key") || !text.includes(code))
-        return mark(false, "host console missing: " + text.slice(0, 120));      // Repo-relative file paths in card text become upstream links, but
+        return mark(false, "host console missing: " + text.slice(0, 120));
+      // Repo-relative file paths in card text become upstream links, but
       // partial paths and non-path text must stay plain.
       const path = "control-plane-operator/controllers/hostedcontrolplane/" +
                    "hostedcontrolplane_controller.go";
@@ -69,6 +70,41 @@ HOST_DRIVER = DRIVER_HEAD + """
         return mark(false, "partial repo path was linked");
       if (!linkify("<b>x</b> docs/x.md").includes("&lt;b&gt;"))
         return mark(false, "linkify lost HTML escaping");
+
+      // Multi-select mcq renders toggles plus a lock button; a
+      // single-answer mcq keeps click-to-answer.
+      const saved = state;
+      state = { code, phase: "question", round: 0, totalRounds: 1,
+        question: { format: "mcq", multi: true, topic: "architecture", depth: 1,
+          seconds: 30, options: [{id: 0, text: "Alpha"}, {id: 1, text: "Beta"},
+                                 {id: 2, text: "Gamma"}] } };
+      const multiMain = document.createElement("div");
+      multiMain.innerHTML = questionBody(state.question, true);
+      wireAnswerControls(multiMain, code, "pid");
+      const multiOpts = multiMain.querySelectorAll(".opt");
+      const lock = multiMain.querySelector("#send-mcq");
+      if (!lock || !lock.disabled) {
+        state = saved;
+        return mark(false, "multi-select lock button missing or enabled too early");
+      }
+      multiOpts[0].click(); multiOpts[1].click();
+      if (!multiOpts[0].classList.contains("picked") ||
+          !multiOpts[1].classList.contains("picked") || lock.disabled) {
+        state = saved;
+        return mark(false, "multi-select toggling did not update the set");
+      }
+      multiOpts[0].click();
+      if (multiOpts[0].classList.contains("picked") || lock.disabled) {
+        state = saved;
+        return mark(false, "multi-select could not deselect");
+      }
+      state.question.multi = false;
+      if (questionBody(state.question, true).includes('id="send-mcq"')) {
+        state = saved;
+        return mark(false, "single-answer mcq rendered a lock button");
+      }
+      draft = { key: "", ids: [], locked: false };
+      state = saved;
       return mark(true, code);
     } catch (e) { return mark(false, String(e)); }
   })();

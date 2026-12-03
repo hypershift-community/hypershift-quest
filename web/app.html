@@ -94,6 +94,7 @@
   .opts { display: grid; gap: 10px; }
   @media (min-width: 700px) { .opts.two { grid-template-columns: 1fr 1fr; } }
   .opt { text-align: left; padding: 14px; font-size: 16px; line-height: 1.35; }
+  .opt.picked { outline: 2px solid var(--gold); }
   .opt.correct { background: #1a4326; border-color: #2ea043; }
   .opt.wrong { background: #4a1d24; border-color: var(--kv); opacity: .8; }
   .why { border-left: 3px solid var(--gold); padding-left: 12px; margin-top: 14px; }
@@ -120,6 +121,9 @@ const CATS = ["architecture","networking","control-plane","data-plane","lifecycl
 const FORMAT_LABELS = { mcq: "MULTIPLE CHOICE", explain: "EXPLAIN WHY", code: "CODE READING", scenario: "SCENARIO" };
 const TOKEN_COLORS = ["#58a6ff","#3fb950","#bc8cff","#f0883e","#39c5cf","#ff7b72","#e3b341","#7ee787","#79c0ff","#ffa657"];
 let state = null, hostView = null, es = null, timerInt = null, introInt = null;
+// Multi-select mcq choices survive SSE re-renders (another player's answer
+// broadcasts a full snapshot and rebuilds the DOM): key is room:round.
+let draft = { key: "", ids: [], locked: false };
 
 const el = (html) => { const d = document.createElement("div"); d.innerHTML = html.trim(); return d.firstChild; };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -310,23 +314,7 @@ function renderSolo(app) {
     } else {
       main.appendChild(el(questionBlock(state.phase === "question")));
       startTimer();
-      main.querySelectorAll(".opt").forEach(btn => {
-        btn.onclick = async () => {
-          try {
-            await api(`/api/rooms/${state.code}/answer`, { playerId: pid, optionId: +btn.dataset.id });
-            btn.style.outline = "2px solid var(--gold)";
-          } catch (e) { /* already answered, timed out, … */ }
-        };
-      });
-      const send = main.querySelector("#send");
-      if (send) send.onclick = async () => {
-        const t = main.querySelector("#ans").value.trim();
-        if (!t) return;
-        try {
-          await api(`/api/rooms/${state.code}/answer`, { playerId: pid, text: t });
-          send.disabled = true; send.textContent = "Answer locked in ✓";
-        } catch (e) { /* already answered or timed out */ }
-      };
+      wireAnswerControls(main, state.code, pid);
     }
     if (state.phase === "grading") {
       main.appendChild(el(`<div class="card"><p>Answers are in — the game master is grading…</p></div>`));
@@ -503,10 +491,14 @@ function questionBlock(interactive) {
 
 function questionBody(q, interactive) {
   if (q.format === "mcq") {
-    return `<div class="opts ${q.options.length === 4 ? "two" : ""}">` +
+    const multi = q.multi && interactive;
+    const hint = multi ? `<p class="muted" style="margin-bottom:8px">Select every correct answer, then lock in.</p>` : "";
+    const opts = `<div class="opts ${q.options.length === 4 ? "two" : ""}">` +
       q.options.map((o) =>
-        `<button class="opt ${optionClass(o, interactive)}" data-id="${o.id}" ${interactive ? "" : "disabled"}>${esc(o.text)}</button>`
+        `<button class="opt ${optionClass(o)}" data-id="${o.id}" ${interactive ? "" : "disabled"}>${esc(o.text)}</button>`
       ).join("") + "</div>";
+    return hint + opts + (multi
+      ? `<button class="primary" id="send-mcq" style="margin-top:10px;width:100%" disabled>Lock in answer</button>` : "");
   }
   if (interactive) {
     return `<textarea id="ans" rows="5" placeholder="Your answer, in your own words…"></textarea>
@@ -515,10 +507,71 @@ function questionBody(q, interactive) {
   return `<p class="muted">Open answer — players submit text and the game master grades it against the question's rubric.</p>`;
 }
 
-function optionClass(o, interactive) {
+function optionClass(o) {
   if (!state.reveal) return "";
-  if (o.id === state.reveal.correctId) return "correct";
-  return "";
+  return (state.reveal.correctIds || []).includes(o.id) ? "correct" : "";
+}
+
+// wireAnswerControls attaches the answering behaviour to a live question:
+// single-choice mcq locks on click, multi-select mcq toggles options until
+// the player locks the set in, and open formats submit the textarea.
+function wireAnswerControls(main, code, playerId) {
+  const q = state.question;
+  const opts = [...main.querySelectorAll(".opt")];
+  if (q.format === "mcq" && q.multi) {
+    const key = `${code}:${state.round}`;
+    if (draft.key !== key) draft = { key, ids: [], locked: false };
+    const picked = new Set(draft.ids);
+    const lock = main.querySelector("#send-mcq");
+    opts.forEach(btn => {
+      if (picked.has(+btn.dataset.id)) btn.classList.add("picked");
+      btn.onclick = () => {
+        if (draft.locked) return;
+        const id = +btn.dataset.id;
+        if (picked.has(id)) { picked.delete(id); btn.classList.remove("picked"); }
+        else { picked.add(id); btn.classList.add("picked"); }
+        draft.ids = [...picked];
+        if (lock) lock.disabled = picked.size === 0;
+      };
+    });
+    if (lock) lock.disabled = picked.size === 0;
+    if (lock && draft.locked) {
+      lock.textContent = "Answer locked in ✓";
+      opts.forEach(b => { b.disabled = true; b.classList.remove("picked"); });
+    } else if (lock) {
+      lock.onclick = async () => {
+        if (!picked.size) return;
+        try {
+          await api(`/api/rooms/${code}/answer`, { playerId, optionIds: [...picked] });
+          draft.locked = true;
+          lock.disabled = true;
+          lock.textContent = "Answer locked in ✓";
+          opts.forEach(b => { b.disabled = true; b.classList.remove("picked"); });
+        } catch (e) { /* already answered or timed out */ }
+      };
+    }
+    return;
+  }
+  if (q.format === "mcq") {
+    opts.forEach(btn => {
+      btn.onclick = async () => {
+        try {
+          await api(`/api/rooms/${code}/answer`, { playerId, optionId: +btn.dataset.id });
+          btn.style.outline = "2px solid var(--gold)";
+        } catch (e) { /* already answered, timed out, … */ }
+      };
+    });
+    return;
+  }
+  const send = main.querySelector("#send");
+  if (send) send.onclick = async () => {
+    const t = main.querySelector("#ans").value.trim();
+    if (!t) return;
+    try {
+      await api(`/api/rooms/${code}/answer`, { playerId, text: t });
+      send.disabled = true; send.textContent = "Answer locked in ✓";
+    } catch (e) { /* already answered or timed out */ }
+  };
 }
 
 function startTimer() {
@@ -555,23 +608,7 @@ function renderPlayer(app) {
     } else {
       main.appendChild(el(questionBlock(state.phase === "question")));
       startTimer();
-      main.querySelectorAll(".opt").forEach(btn => {
-        btn.onclick = async () => {
-          try {
-            await api(`/api/rooms/${state.code}/answer`, { playerId: store.get(LS.player), optionId: +btn.dataset.id });
-            btn.style.outline = "2px solid var(--gold)";
-          } catch (e) { /* already answered, timed out, … */ }
-        };
-      });
-      const send = main.querySelector("#send");
-      if (send) send.onclick = async () => {
-        const t = main.querySelector("#ans").value.trim();
-        if (!t) return;
-        try {
-          await api(`/api/rooms/${state.code}/answer`, { playerId: store.get(LS.player), text: t });
-          send.disabled = true; send.textContent = "Answer locked in ✓";
-        } catch (e) { /* already answered or timed out */ }
-      };
+      wireAnswerControls(main, state.code, store.get(LS.player));
     }
     if (state.phase === "grading") {
       main.appendChild(el(`<div class="card"><p>Answers are in — the game master is grading…</p></div>`));
