@@ -209,6 +209,25 @@ HOST_DRIVER = DRIVER_HEAD + """
                           JSON.stringify(restored));
       if (!lockedOk)
         return mark(false, "locked open answer is still editable or empty");
+
+      // An answered-only snapshot is applied without a re-render so
+      // other players' textareas keep their focus.
+      const stBase = { code, phase: "question", round: 0, totalRounds: 1,
+        deadlineMs: 123, question: { text: "q" },
+        players: [{ name: "A", answered: false, score: 0, tile: 1 },
+                  { name: "B", answered: false, score: 0, tile: 1 }] };
+      const stAnswered = JSON.parse(JSON.stringify(stBase));
+      stAnswered.players[0].answered = true;
+      if (!onlyAnswersChanged(stBase, stAnswered))
+        return mark(false, "answered-only snapshot was not recognized");
+      const stScored = JSON.parse(JSON.stringify(stAnswered));
+      stScored.players[1].score = 5;
+      if (onlyAnswersChanged(stBase, stScored))
+        return mark(false, "scored snapshot was treated as answered-only");
+      const stRevealed = JSON.parse(JSON.stringify(stAnswered));
+      stRevealed.phase = "reveal";
+      if (onlyAnswersChanged(stBase, stRevealed))
+        return mark(false, "phase change was treated as answered-only");
       return mark(true, code);
     } catch (e) { return mark(false, String(e)); }
   })();

@@ -225,7 +225,10 @@ the mcq speed bonus.
 One file, `web/app.html`: dark theme with CSS custom properties on `:root`,
 category colors as `--arch`/`--net`/… classes, roles picked from
 `location.pathname` (`/`, `/host`, `/board`, `/solo`), SSE with full-state
-re-render on every event, `localStorage` for player/host identity. `/board`
+snapshots and a full re-render on visible changes, `localStorage` for
+player/host identity. While a question is live, a snapshot whose only
+change is another player's `answered` flag is applied without re-rendering,
+so textareas being typed into keep their text and focus. `/board`
 takes its room code from `?code=…` (the host console shows the link) and
 `/solo` does the same (the solo launcher prints the link). On reload the UI
 resumes the stored room, and clears the stored identity when the server no

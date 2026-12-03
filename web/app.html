@@ -222,10 +222,30 @@ function hostStartScreen(err) {
   };
 }
 
+// During a live question the only state that changes when a player locks
+// in is that player's `answered` flag, which the UI does not show. Skip
+// the full re-render for those snapshots so other players' textareas and
+// focus survive.
+function onlyAnswersChanged(prev, next) {
+  if (!prev || !next) return false;
+  if (prev.phase !== "question" || next.phase !== "question") return false;
+  if (prev.code !== next.code || prev.round !== next.round) return false;
+  const visible = (st) => JSON.stringify({
+    ...st,
+    players: (st.players || []).map((p) => ({ ...p, answered: false })),
+  });
+  return visible(prev) === visible(next);
+}
+
 function connect(code) {
   if (es) es.close();
   es = new EventSource(`/api/rooms/${code}/events`);
-  es.onmessage = (m) => { state = JSON.parse(m.data); render(); };
+  es.onmessage = (m) => {
+    const prev = state;
+    state = JSON.parse(m.data);
+    if (onlyAnswersChanged(prev, state)) return;
+    render();
+  };
   es.onerror = () => { /* EventSource auto-reconnects; state replays on connect */ };
   if (ROLE === "host") pollHostView();
 }
