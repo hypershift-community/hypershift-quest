@@ -15,7 +15,8 @@ addr = ":8080"
 path = ""
 
 [game]
-# Questions per game (0 = all), shuffled.
+# Questions per game (0 = all), shuffled. Solo runs started with
+# scripts/solo.sh use the same deck, timers and scoring.
 rounds = 15
 # Seconds of format intro before the answering window; 0 disables it.
 # The intro does not consume the per-question answer time.

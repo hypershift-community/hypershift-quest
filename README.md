@@ -28,6 +28,9 @@ Then, on the company network:
   `http://<host>:8080/board?code=ABCD` (the host console shows the exact
   link) — the shared 24-tile board with every player's token and the live
   leaderboard.
+- **Solo:** run `scripts/solo.sh` — it starts the server if needed,
+  creates a one-player room, opens it in the browser and runs the Claude
+  game master to grade the open-format rounds.
 
 No accounts, no database, no infrastructure — one process, in-memory
 state, everything stays on your network.
@@ -92,6 +95,7 @@ code = 240
 | `/` | players | join, answer, personal results |
 | `/host` | game master | room code, roster, start/next/end, answer preview |
 | `/board?code=ABCD` | big screen | all tokens on the quest board + leaderboard + question |
+| `/solo?code=ABCD` | solo player | one-player run; Continue replaces the host's Next |
 
 ## The game master: grading with the host's Claude session
 
@@ -148,6 +152,38 @@ contains them, and the smoke and orchestrator e2e tests assert it.
 
 To run an auto-graded-only night instead, set `formats = ["mcq"]` in the
 config.
+
+## Playing solo
+
+`scripts/solo.sh` wraps the same engine for one player:
+
+```bash
+scripts/solo.sh
+```
+
+It is self-contained. If the address from `quest.toml` (default
+`http://localhost:8080`) is already serving, the launcher attaches to that
+server and leaves it running. Otherwise it starts a local server —
+preferring a fresh prebuilt `./hypershift-quest` or `./quest-server`, and
+building with `go build` when Go is available — and stops it when the run
+ends.
+
+It then creates a hostless solo room, prints its URL (and opens it when a
+desktop is available), and runs the same external game master against
+that room. The page asks for a name and starts the run when you click
+Start, so the first question's timer never runs while the page is
+loading. Multiple-choice rounds grade themselves; open-format rounds are
+graded by Claude, so the `claude` CLI must be authenticated, exactly as
+for a multiplayer night.
+
+A solo run uses the normal deck, timers, scoring and 24-tile board. After
+each reveal, **Continue** takes the place of the host's Next button. The
+host key stays in the launcher's terminal — the browser never receives
+it — so answers and rubrics remain server-side until the reveal. Pass
+`--config PATH` to use a different TOML file (its `addr` is where the
+server starts), `--server URL` to attach to a server managed elsewhere
+(no local server is started), `--hs-root PATH` as for the game master,
+or `--no-open` to only print the room URL.
 
 ## Notes and limits
 

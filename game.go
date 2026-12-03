@@ -62,19 +62,35 @@ func (h *Hub) CreateRoom(r *http.Request) (any, error) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	var code string
+	room := newRoom(h.newCodeLocked(), h.questions, h.board, h.cfg)
+	h.rooms[room.Code] = room
+	return map[string]string{"code": room.Code, "hostId": room.hostID}, nil
+}
+
+// CreateSolo creates a room for one player with no host console. The
+// browser joins as usual and starts the run itself; the launcher keeps the
+// host key solely to run the game master. Grading stays host-only, so the
+// player's browser still never sees answers or rubrics early.
+func (h *Hub) CreateSolo(r *http.Request) (any, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	room := newRoom(h.newCodeLocked(), h.questions, h.board, h.cfg)
+	room.solo = true
+	h.rooms[room.Code] = room
+	return map[string]string{"code": room.Code, "hostId": room.hostID}, nil
+}
+
+// newCodeLocked returns an unused room code. Callers hold h.mu.
+func (h *Hub) newCodeLocked() string {
 	for {
-		code = ""
+		code := ""
 		for i := 0; i < 4; i++ {
 			code += string(codeAlphabet[rand.Intn(len(codeAlphabet))])
 		}
 		if _, taken := h.rooms[code]; !taken {
-			break
+			return code
 		}
 	}
-	room := newRoom(code, h.questions, h.board, h.cfg)
-	h.rooms[code] = room
-	return map[string]string{"code": code, "hostId": room.hostID}, nil
 }
 
 func (h *Hub) Join(r *http.Request) (any, error) {
@@ -150,6 +166,22 @@ func (h *Hub) HostAction(r *http.Request) (any, error) {
 	default:
 		return nil, fmt.Errorf("unknown host action %q", r.PathValue("action"))
 	}
+}
+
+// SoloAction runs the host controls a solo player needs: start, next and
+// end. There is no host console in solo mode, so the room's one player
+// authorises these with its own id. The launcher's host key is only used
+// for grading and is never sent to the browser.
+func (h *Hub) SoloAction(r *http.Request) (any, error) {
+	room, err := h.getRoom(r.PathValue("code"))
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		PlayerID string `json:"playerId"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	return nil, room.soloAction(body.PlayerID, r.PathValue("action"))
 }
 
 // GradingQueue returns the open-format round awaiting grades: the
@@ -240,6 +272,7 @@ type Room struct {
 	cfg          Config
 	lastActivity time.Time
 	winner       string
+	solo         bool // hostless one-player run; the player drives advancement
 }
 
 type revealInfo struct {
@@ -321,6 +354,9 @@ func (r *Room) join(name string) (any, error) {
 	if r.phase != "lobby" {
 		return nil, fmt.Errorf("the game already started")
 	}
+	if r.solo && len(r.players) > 0 {
+		return nil, fmt.Errorf("this solo run already has its player")
+	}
 	id := randomID("p")
 	r.players[id] = &Player{ID: id, Name: name}
 	r.order = append(r.order, id)
@@ -332,6 +368,10 @@ func (r *Room) start() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.touch()
+	return r.startLocked()
+}
+
+func (r *Room) startLocked() error {
 	if r.phase != "lobby" {
 		return fmt.Errorf("game already started")
 	}
@@ -675,6 +715,10 @@ func (r *Room) next() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.touch()
+	return r.nextLocked()
+}
+
+func (r *Room) nextLocked() error {
 	switch r.phase {
 	case "reveal":
 	case "question":
@@ -702,9 +746,38 @@ func (r *Room) end() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.touch()
+	r.endLocked()
+	return nil
+}
+
+func (r *Room) endLocked() {
 	r.phase = "finished"
 	r.broadcast()
-	return nil
+}
+
+// soloAction lets the solo room's player run the host controls they need.
+// It is refused on normal rooms, where only the host key may advance.
+func (r *Room) soloAction(playerID, action string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.touch()
+	if !r.solo {
+		return fmt.Errorf("not a solo run")
+	}
+	if _, ok := r.players[playerID]; !ok {
+		return fmt.Errorf("unknown player")
+	}
+	switch action {
+	case "start":
+		return r.startLocked()
+	case "next":
+		return r.nextLocked()
+	case "end":
+		r.endLocked()
+		return nil
+	default:
+		return fmt.Errorf("unknown solo action %q", action)
+	}
 }
 
 // ------------------------------------------------------------- wire ---
@@ -735,6 +808,7 @@ type wirePlayer struct {
 type wireState struct {
 	Code         string        `json:"code"`
 	Phase        string        `json:"phase"`
+	Solo         bool          `json:"solo,omitempty"`
 	Round        int           `json:"round"`
 	TotalRound   int           `json:"totalRounds"`
 	DeadlineMS   int64         `json:"deadlineMs"`
@@ -756,6 +830,7 @@ func (r *Room) stateLocked() map[string]any {
 	st := wireState{
 		Code:       r.Code,
 		Phase:      r.phase,
+		Solo:       r.solo,
 		Round:      r.round,
 		TotalRound: len(r.deck),
 		Winner:     r.winner,

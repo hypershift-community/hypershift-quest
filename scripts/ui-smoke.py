@@ -58,8 +58,7 @@ HOST_DRIVER = DRIVER_HEAD + """
       const text = document.getElementById("app").innerText || "";
       if (!code) return mark(false, "room not created");
       if (!text.includes("game-master key") || !text.includes(code))
-        return mark(false, "host console missing: " + text.slice(0, 120));
-      return mark(true, code);
+        return mark(false, "host console missing: " + text.slice(0, 120));      return mark(true, code);
     } catch (e) { return mark(false, String(e)); }
   })();
 })();
@@ -105,6 +104,26 @@ PLAYER_DRIVER = DRIVER_HEAD + """
         return mark(false, "format intro missing: " + text.slice(0, 140));
       if (document.querySelector(".opt") || document.getElementById("ans"))
         return mark(false, "answer controls visible during intro");
+      return mark(true, code);
+    } catch (e) { return mark(false, String(e)); }
+  })();
+})();
+</script>"""
+
+SOLO_DRIVER = DRIVER_HEAD + """
+      const code = new URLSearchParams(location.search).get("code") || "";
+      const nameInput = document.getElementById("solo-name");
+      if (!nameInput) return mark(false, "solo start screen missing");
+      nameInput.value = "Solo Tester";
+      document.getElementById("solo-start").click();
+      await new Promise(r => setTimeout(r, 2000));
+      const text = document.getElementById("app").innerText || "";
+      if (!text.includes("Get ready"))
+        return mark(false, "solo run did not start: " + text.slice(0, 160));
+      if (!text.includes(code))
+        return mark(false, "solo room code missing: " + text.slice(0, 160));
+      if (!text.includes("Your run"))
+        return mark(false, "solo stats missing: " + text.slice(0, 160));
       return mark(true, code);
     } catch (e) { return mark(false, String(e)); }
   })();
@@ -178,9 +197,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 self.proxy()
             return
-        if parsed.path in ("/host", "/board", "/"):
+        if parsed.path in ("/host", "/board", "/", "/solo"):
             driver = HOST_DRIVER if parsed.path == "/host" else (
-                BOARD_DRIVER if parsed.path == "/board" else PLAYER_DRIVER)
+                BOARD_DRIVER if parsed.path == "/board" else (
+                    SOLO_DRIVER if parsed.path == "/solo" else PLAYER_DRIVER))
             body = APP_HTML.replace("</body>", driver + "</body>", 1).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -298,7 +318,13 @@ def main():
             dump_dom(chrome, base + "/board?code=" + board_room["code"]),
             "board")
 
-        print("UI SMOKE OK: 3 scenarios (headless Chrome)")
+        solo_room = api("/api/solo", {})
+        print("  - solo start screen and run ...", flush=True)
+        expect_ui_ok(
+            dump_dom(chrome, base + "/solo?code=" + solo_room["code"]),
+            "solo")
+
+        print("UI SMOKE OK: 4 scenarios (headless Chrome)")
         return 0
     except Exception:
         import traceback

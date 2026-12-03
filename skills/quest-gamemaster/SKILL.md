@@ -33,6 +33,11 @@ After completing a round it leaves the reveal up; the host advances from
 the host console. `--once` grades a single round, leaves the room at the
 reveal, and exits.
 
+`scripts/solo.sh` is the one-player variant: it creates a solo room and
+then runs this same orchestrator against it, so open rounds are graded
+without a host console. The player starts the run and advances from each
+reveal in the browser; you grade exactly as below.
+
 ## The loop (manual mode)
 
 If you are driving the game yourself — an interactive host session using

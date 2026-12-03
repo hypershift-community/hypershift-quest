@@ -23,7 +23,7 @@ game: same bank, multiplayer rules.
 | `web/app.html` | The entire UI — one page, role picked by path (`/`, `/host`, `/board`) |
 | `bank/` | Question YAML (synced from upstream) + `board.yaml` + `local.yaml` (community cards) |
 | `skills/quest-gamemaster/` | Grading rules for open-format rounds — implemented by `scripts/game-master.py`, usable manually |
-| `scripts/` | `sync-bank.sh`, `lint-bank.py`, `smoke.sh`, `gm` (server client), `game-master.py` (grading orchestrator), `gm-e2e.py` (orchestrator e2e), `ui-smoke.py` (browser smoke), `claude-gamemaster.sh` (launcher) |
+| `scripts/` | `sync-bank.sh`, `lint-bank.py`, `smoke.sh`, `gm` (server client), `game-master.py` (grading orchestrator), `gm-e2e.py` (orchestrator e2e), `ui-smoke.py` (browser smoke), `claude-gamemaster.sh` (launcher), `solo.sh` (single-player launcher) |
 
 Deliberate constraints: Go stdlib plus only `BurntSushi/toml` and
 `gopkg.in/yaml.v3`; the web UI is a single vanilla-JS file; no database —
@@ -67,6 +67,18 @@ lobby → question → ┬→ reveal → (host: next) → question … → finis
   **never advances**: it completes the round, leaves the reveal up, and
   the host advances from the host console. Keep `scripts/gm`, the
   grading API and the orchestrator in sync.
+- **Solo rooms** (`POST /api/solo`, page `/solo`) reuse the same engine
+  with exactly one player and no host console. The room is marked
+  `solo`, the player's own id authorises `solo/start`, `solo/next` and
+  `solo/end` (the same locked transitions the host actions use), and the
+  wire state carries `solo: true`. Normal rooms reject solo actions.
+  Open-format rounds are still graded by the external game master:
+  `scripts/solo.sh` creates the room, opens the page and runs the
+  orchestrator against it, so the host key never reaches the browser.
+  The launcher starts the server itself when the configured address is
+  not already serving (prebuilt binary when fresh, otherwise `go build`)
+  and stops only a server it started; `--server URL` attaches instead.
+  The player advances from each reveal with a Continue button.
 - All transitions happen under `Room.mu`; `broadcast()` sends a **full state
   snapshot** to every SSE subscriber (simple and reconnect-friendly — no
   diffing).
@@ -149,14 +161,17 @@ make build   # go build .
 make vet     # go vet
 make fmt     # gofmt -l -w .
 make lint    # scripts/lint-bank.py [HS_ROOT=...] — schema + citation checks
-make smoke   # end-to-end: build, boot, drive mcq, open-format and
-             # orchestrated rounds over HTTP; assert scoring, one answer per
-             # grader, evidence-checked awards and no answer leakage
+make smoke   # end-to-end: build, boot, drive mcq, open-format, solo,
+             # solo-launcher (attach) and solo-autostart (the launcher
+             # starts and stops the server) plus orchestrated rounds over
+             # HTTP; assert scoring, one answer per grader,
+             # evidence-checked awards and no answer leakage
 make gm-e2e  # orchestrator e2e with a deterministic fake grader: isolation,
              # permissions, proportional awards, adversarial prompts,
              # unanswered players, stale evidence, timeouts, failure/resume
 make ui-smoke # headless-Chrome browser smoke: empty-room host console,
-             # player join and /board?code (skips when Chrome is absent)
+             # player join, /board?code and the /solo start flow (skips
+             # when Chrome is absent)
 make run     # go run .
 ```
 
@@ -193,11 +208,12 @@ the mcq speed bonus.
 
 One file, `web/app.html`: dark theme with CSS custom properties on `:root`,
 category colors as `--arch`/`--net`/… classes, roles picked from
-`location.pathname`, SSE with full-state re-render on every event,
-`localStorage` for player/host identity. `/board` takes its room code from
-`?code=…` (the host console shows the link). On reload the UI resumes the
-stored room, and clears the stored identity when the server no longer has
-it. Keep it one file until that genuinely hurts; no framework, no build
+`location.pathname` (`/`, `/host`, `/board`, `/solo`), SSE with full-state
+re-render on every event, `localStorage` for player/host identity. `/board`
+takes its room code from `?code=…` (the host console shows the link) and
+`/solo` does the same (the solo launcher prints the link). On reload the UI
+resumes the stored room, and clears the stored identity when the server no
+longer has it. Keep it one file until that genuinely hurts; no framework, no build
 step.
 
 ## Roadmap

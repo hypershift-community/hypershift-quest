@@ -62,6 +62,13 @@ addr = "127.0.0.1:$PORT"
 intro_seconds = 5
 formats = ["mcq"]
 EOF
+cat > "$DIR/solo.toml" <<EOF
+addr = "127.0.0.1:$PORT"
+[game]
+intro_seconds = 0
+rounds = 1
+formats = ["mcq"]
+EOF
 
 # Fake Claude CLI for the orchestrator phase. It records the prompt it was
 # given and emits a result envelope claiming every rubric item is covered,
@@ -110,22 +117,26 @@ FAKE
 chmod +x "$DIR/bin/claude"
 
 run_phase () {
-  local CFG="$1" SCRIPT="$2"
-  "$BIN" -config "$CFG" >/dev/null 2>&1 &
-  PID=$!
-  trap 'kill $PID 2>/dev/null || true' EXIT
-  sleep 1
+  local CFG="$1" SCRIPT="$2" START="${3:-yes}"
+  PID=""
   B="http://127.0.0.1:$PORT"
-  if ! curl -sf "$B/" -o /dev/null; then
-    echo "server did not come up"; exit 1
+  if [ "$START" = "yes" ]; then
+    "$BIN" -config "$CFG" >/dev/null 2>&1 &
+    PID=$!
+    trap 'kill $PID 2>/dev/null || true' EXIT
+    sleep 1
+    if ! curl -sf "$B/" -o /dev/null; then
+      echo "server did not come up"; exit 1
+    fi
   fi
-  python3 - "$B" "$SCRIPT" "$DIR/bin" "$DIR/prompts.jsonl" <<'PYEOF'
-import json, os, subprocess, sys, time, urllib.request, urllib.error
+  python3 - "$B" "$SCRIPT" "$DIR/bin" "$DIR/prompts.jsonl" "$CFG" <<'PYEOF'
+import json, os, re, subprocess, sys, time, urllib.request, urllib.error
 
 B = sys.argv[1]
 MODE = sys.argv[2]
 FAKE_BIN = sys.argv[3]
 PROMPT_LOG = sys.argv[4]
+CFG = sys.argv[5]
 
 def call(path, body=None):
     if body is None:
@@ -134,6 +145,118 @@ def call(path, body=None):
         r = urllib.request.urlopen(urllib.request.Request(
             B + path, json.dumps(body).encode(), {"Content-Type": "application/json"}))
     return json.loads(r.read())
+
+LEAKS = ('"correct": true', '"correct":true', '"correctid"', '"rubric"', 'answertext')
+
+if MODE == "solo":
+    solo = call("/api/solo", {})
+    code, host_id = solo["code"], solo["hostId"]
+    st = call(f"/api/rooms/{code}/state")
+    assert st["solo"] is True, "solo room did not mark itself solo"
+    assert st["phase"] == "lobby" and st["players"] == []
+    p = call(f"/api/rooms/{code}/join", {"name": "Solo One"})["playerId"]
+    try:
+        call(f"/api/rooms/{code}/join", {"name": "Second"})
+        sys.exit("a solo room accepted a second player")
+    except urllib.error.HTTPError:
+        pass
+    try:
+        call(f"/api/rooms/{code}/solo/start", {"playerId": "p-nope"})
+        sys.exit("solo start accepted an unknown player")
+    except urllib.error.HTTPError:
+        pass
+    call(f"/api/rooms/{code}/solo/start", {"playerId": p})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question", st["phase"]
+    q = st["question"]
+    assert q["format"] == "mcq"
+    blob = json.dumps(st).lower()
+    for leak in LEAKS:
+        assert leak not in blob, f"leak in solo state: {leak}"
+
+    hv = call(f"/api/rooms/{code}/hostview?hostId={host_id}")
+    correct_id = next(o["id"] for o in q["options"]
+                      if o["text"] == hv["host"]["correct"])
+    call(f"/api/rooms/{code}/answer", {"playerId": p, "optionId": correct_id})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal" and st["reveal"]["correctId"] == correct_id
+    call(f"/api/rooms/{code}/solo/next", {"playerId": p})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "finished", st["phase"]
+
+    # The player-authorised controls must not work on a normal room.
+    normal = call("/api/rooms", {})
+    try:
+        call(f"/api/rooms/{normal['code']}/solo/next", {"playerId": p})
+        sys.exit("solo action accepted on a normal room")
+    except urllib.error.HTTPError:
+        pass
+    print("SMOKE OK (solo): one player, player-authorised start/continue, no leak")
+    sys.exit(0)
+
+def launch_solo(extra):
+    env = dict(os.environ)
+    env["PATH"] = FAKE_BIN + ":" + env.get("PATH", "")
+    env["FAKE_CLAUDE_LOG"] = PROMPT_LOG
+    proc = subprocess.Popen(
+        ["./scripts/solo.sh", *extra],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    code, seen = None, []
+    deadline = time.time() + 40
+    while time.time() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            break
+        seen.append(line)
+        match = re.search(r"/solo\?code=([A-Z0-9]{4})", line)
+        if match:
+            code = match.group(1)
+            break
+    return proc, code, "".join(seen)
+
+def finish_solo_round(code, name):
+    p = call(f"/api/rooms/{code}/join", {"name": name})["playerId"]
+    call(f"/api/rooms/{code}/solo/start", {"playerId": p})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question", st["phase"]
+    # Any option closes the only round; the game master is not needed for mcq.
+    call(f"/api/rooms/{code}/answer",
+         {"playerId": p, "optionId": st["question"]["options"][0]["id"]})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal", st["phase"]
+    call(f"/api/rooms/{code}/solo/next", {"playerId": p})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "finished", st["phase"]
+
+if MODE in ("solo-launcher", "solo-autostart"):
+    if MODE == "solo-launcher":
+        proc, code, seen = launch_solo(["--server", B, "--no-open"])
+    else:
+        # No server is listening: the launcher must start one from the
+        # supplied config and shut it down when the run ends.
+        proc, code, seen = launch_solo(["--config", CFG, "--no-open"])
+    assert code, "solo.sh did not print the room URL: " + seen
+    finish_solo_round(code, "Solo Launcher" if MODE == "solo-launcher"
+                      else "Solo Autostart")
+
+    out, _ = proc.communicate(timeout=60)
+    out = seen + out
+    assert proc.returncode == 0, \
+        "solo.sh exited " + str(proc.returncode) + ": " + out
+    assert "Game over" in out, "game master did not report the podium: " + out
+    if MODE == "solo-autostart":
+        assert "Starting the server at" in out, \
+            "launcher did not start its own server: " + out
+        stopped = False
+        try:
+            urllib.request.urlopen(B + "/", timeout=2)
+        except (urllib.error.URLError, ConnectionError, OSError):
+            stopped = True
+        assert stopped, "solo.sh left its server running"
+        print("SMOKE OK (solo-autostart): launcher starts and stops the server")
+    else:
+        print("SMOKE OK (solo-launcher): launcher creates the room and runs the game master")
+    sys.exit(0)
 
 room = call("/api/rooms", {})
 code, host_id = room["code"], room["hostId"]
@@ -344,8 +467,10 @@ else:
     print("SMOKE OK (orchestrator): one answer per grader, "
           "evidence-checked, deterministic awards")
 PYEOF
-  kill $PID 2>/dev/null || true
-  wait $PID 2>/dev/null || true
+  if [ -n "$PID" ]; then
+    kill $PID 2>/dev/null || true
+    wait $PID 2>/dev/null || true
+  fi
   trap - EXIT
 }
 
@@ -354,5 +479,8 @@ run_phase "$DIR/open.toml" open
 run_phase "$DIR/seconds.toml" seconds
 run_phase "$DIR/timer.toml" timer
 run_phase "$DIR/intro.toml" intro
+run_phase "$DIR/solo.toml" solo
+run_phase "$DIR/solo.toml" solo-launcher
+run_phase "$DIR/solo.toml" solo-autostart no
 run_phase "$DIR/open.toml" orchestrated
 echo "SMOKE OK: all phases"
