@@ -58,7 +58,18 @@ HOST_DRIVER = DRIVER_HEAD + """
       const text = document.getElementById("app").innerText || "";
       if (!code) return mark(false, "room not created");
       if (!text.includes("game-master key") || !text.includes(code))
-        return mark(false, "host console missing: " + text.slice(0, 120));      return mark(true, code);
+        return mark(false, "host console missing: " + text.slice(0, 120));      // Repo-relative file paths in card text become upstream links, but
+      // partial paths and non-path text must stay plain.
+      const path = "control-plane-operator/controllers/hostedcontrolplane/" +
+                   "hostedcontrolplane_controller.go";
+      if (!linkify("Open " + path + " and look").includes(
+            'href="https://github.com/openshift/hypershift/blob/main/' + path + '"'))
+        return mark(false, "full repo path not linked");
+      if (linkify("nodepool/kubevirt/kubevirt.go").includes("<a "))
+        return mark(false, "partial repo path was linked");
+      if (!linkify("<b>x</b> docs/x.md").includes("&lt;b&gt;"))
+        return mark(false, "linkify lost HTML escaping");
+      return mark(true, code);
     } catch (e) { return mark(false, String(e)); }
   })();
 })();

@@ -98,6 +98,7 @@
   .opt.wrong { background: #4a1d24; border-color: var(--kv); opacity: .8; }
   .why { border-left: 3px solid var(--gold); padding-left: 12px; margin-top: 14px; }
   .why .src { color: var(--dim); font-family: ui-monospace, monospace; font-size: 12px; }
+  .srclink { color: var(--arch); overflow-wrap: anywhere; }
   .podium { font-size: 20px; }
   .podium .first { color: var(--gold); font-size: 26px; font-weight: 800; }
   .flex2 { display: grid; grid-template-columns: 1fr 380px; gap: 14px; align-items: start; }
@@ -122,6 +123,29 @@ let state = null, hostView = null, es = null, timerInt = null, introInt = null;
 
 const el = (html) => { const d = document.createElement("div"); d.innerHTML = html.trim(); return d.firstChild; };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+// File references in cards point at the upstream repository. A path in
+// prose is linked only when it starts with a top-level entry of
+// openshift/hypershift, so partial references such as
+// "nodepool/kubevirt/kubevirt.go" stay plain text instead of 404ing.
+const HS_REPO = "https://github.com/openshift/hypershift/blob/main/";
+const HS_TOPS = new Set(["api","availability-prober","client","cmd","contrib",
+  "control-plane-operator","control-plane-pki-operator","dnsresolver","docs",
+  "etcd-backup","etcd-defrag","etcd-recovery","etcd-upload","examples","hack",
+  "hypershift-ci-python","hypershift-operator","ignition-server",
+  "karpenter-operator","kas-bootstrap","konnectivity-https-proxy",
+  "konnectivity-socks5-proxy","kubernetes-default-proxy",
+  "kubevirtexternalinfra","pkg","product-cli","shared-ingress",
+  "sharedingress-config-generator","support","sync-fg-configmap",
+  "sync-global-pullsecret","test","token-minter","vendor"]);
+const FILE_RE = /([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\.(?:go|md|ya?ml|json|sh|py|ts|tsx|js|proto|toml|html|txt))(?![\w/-])/g;
+const repoHref = (p) => HS_REPO + String(p).split("/").map(encodeURIComponent).join("/");
+const repoLink = (p, label) => `<a class="srclink" href="${esc(repoHref(p))}" target="_blank" rel="noopener">${esc(label || p)}</a>`;
+const sourceLine = (src) => src ? `source: ${repoLink(src)}` : "";
+// linkify escapes first, then links repo-relative paths in the escaped text.
+function linkify(text) {
+  return esc(text).replace(FILE_RE, (m) => HS_TOPS.has(m.split("/")[0]) ? repoLink(m) : m);
+}
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
@@ -467,11 +491,11 @@ function questionBlock(interactive) {
         <span class="chip cat-">depth ${q.depth}</span></span>
       <span class="muted">question ${state.round + 1}/${state.totalRounds}</span>
     </div>
-    <div style="font-size:19px;font-weight:600;margin:6px 0 4px;white-space:pre-wrap">${esc(q.text)}</div>
+    <div style="font-size:19px;font-weight:600;margin:6px 0 4px;white-space:pre-wrap">${linkify(q.text)}</div>
     <div class="timer" id="timer"><div></div></div>` +
     questionBody(q, interactive) + "";
   if (state.reveal) {
-    html += `<div class="why"><p>${esc(state.reveal.why)}</p><p class="src">source: ${esc(state.reveal.source)}</p></div>`;
+    html += `<div class="why"><p>${linkify(state.reveal.why)}</p><p class="src">${sourceLine(state.reveal.source)}</p></div>`;
   }
   html += "</div>";
   return html;
@@ -595,7 +619,7 @@ function renderHost(app) {
       if (hostView && hostView.host) {
         main.appendChild(el(`<div class="card"><b>Answer (host only):</b>
           <p style="margin-top:6px">${esc(hostView.host.correct)}</p>
-          <div class="why"><p>${esc(hostView.host.why)}</p><p class="src">source: ${esc(hostView.host.source)}</p></div></div>`));
+          <div class="why"><p>${linkify(hostView.host.why)}</p><p class="src">${sourceLine(hostView.host.source)}</p></div></div>`));
       }
     }
   } else if (state.phase === "finished") {

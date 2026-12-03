@@ -127,6 +127,9 @@ Schema (one YAML list per file):
 Authoring rules, inherited from the upstream skill and enforced by review:
 
 - **Cite files and symbols, never line numbers** — lines rot, symbols survive.
+  Write repo-relative paths in full (from the repository root): `web/app.html`
+  and the reveal turn them into links to `openshift/hypershift`. Partial
+  paths such as `nodepool/kubevirt/kubevirt.go` deliberately stay plain text.
 - Every question must be **answerable from its cited source alone**.
 - Every `why` must teach something beyond the answer.
 - A wrong question is a bug, not a typo.
@@ -214,7 +217,11 @@ takes its room code from `?code=…` (the host console shows the link) and
 `/solo` does the same (the solo launcher prints the link). On reload the UI
 resumes the stored room, and clears the stored identity when the server no
 longer has it. Keep it one file until that genuinely hurts; no framework, no build
-step.
+step. File references in question text, `why` and `source` are linkified to
+`https://github.com/openshift/hypershift/blob/main/`; prose paths are only
+linked when their first segment is one of the repository's top-level entries
+(`HS_TOPS` in the file — update it when upstream gains a top-level directory),
+so partial references stay readable instead of pointing at a 404.
 
 ## Roadmap
 
