@@ -32,6 +32,9 @@ Then, on the company network:
   creates a one-player room, opens it in the browser and runs the Claude
   game master to grade the open-format rounds.
 
+The examples use the default port `8080`. To use another, set `addr` in
+`quest.toml` (or pass `-addr :9000`) and substitute that port in the URLs.
+
 No accounts, no database, no infrastructure — one process, in-memory
 state, everything stays on your network.
 
@@ -58,7 +61,18 @@ see [The game master](#the-game-master-grading-with-the-hosts-claude-session).
 ## Configuration
 
 Configuration is optional TOML (`quest.toml`, or `-config <path>`); see
-[`quest.toml.example`](quest.toml.example). The interesting one:
+[`quest.toml.example`](quest.toml.example).
+
+The listen address is the top-level `addr` (default `:8080`); the
+`-addr` flag overrides it. Any `net/http` address form works — `:9000`,
+`127.0.0.1:9000`, `0.0.0.0:9000` or `[::]:9000`. `scripts/solo.sh` and
+`scripts/claude-gamemaster.sh` read `addr` from the config; pass
+`--server URL` to point them at a server managed elsewhere. The
+low-level `scripts/gm` client used by `scripts/game-master.py` defaults
+to `http://localhost:8080` and honors `GM_SERVER`, which the launchers
+set from `addr`.
+
+The interesting bank setting:
 
 ```toml
 [bank]

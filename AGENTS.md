@@ -201,6 +201,11 @@ CI.
 ## Configuration
 
 `quest.toml` (gitignored) or `-config <path>`; see `quest.toml.example`.
+The top-level `addr` is the listen address (default `:8080`) and the
+`-addr` flag overrides it; any `net/http` form works (`:9000`,
+`127.0.0.1:9000`, `0.0.0.0:9000`, `[::]:9000`). The solo and game-master
+launchers read it from the config, and `GM_SERVER` overrides the address
+used by `scripts/gm`/`scripts/game-master.py`.
 `[bank].path` accepts a HyperShift checkout root or the questions directory
 itself and loads the bank live — the server then quizzes whatever branch is
 checked out there. Empty means the embedded bank.

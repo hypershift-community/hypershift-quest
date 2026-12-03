@@ -14,7 +14,8 @@ once.
 
 ## What you need from the user
 
-- The server URL (default `http://localhost:8080`)
+- The server URL (default `http://localhost:8080`, or the configured
+  `addr`; `GM_SERVER` overrides it for `scripts/gm`)
 - The room code (4 characters, shown on the host console)
 - The game-master key (the `host-…` id shown on the host console)
 

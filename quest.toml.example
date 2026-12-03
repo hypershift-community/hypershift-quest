@@ -3,6 +3,10 @@
 # Every field has a working default — the file itself is optional.
 
 # Listen address. Players connect to http://<this-host>:<port>/.
+# The -addr flag overrides this. Any net/http form works: ":9000",
+# "127.0.0.1:9000", "0.0.0.0:9000", "[::]:9000". The solo and
+# game-master launchers read this value from the config; --server URL
+# overrides it there.
 addr = ":8080"
 
 [bank]
