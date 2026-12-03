@@ -104,7 +104,21 @@ HOST_DRIVER = DRIVER_HEAD + """
         return mark(false, "single-answer mcq rendered a lock button");
       }
       draft = { key: "", ids: [], locked: false };
+
+      // YAML literal blocks wrap prose at the authoring width. The
+      // question must render as flowing text, not as hard line breaks.
+      state = { code, phase: "question", round: 0, totalRounds: 1,
+        question: { format: "mcq", multi: false, topic: "architecture",
+          depth: 1, seconds: 30, text: "first line\nsecond line",
+          options: [{id: 0, text: "Alpha"}, {id: 1, text: "Beta"}] } };
+      const textBlock = el(questionBlock(true));
+      document.body.appendChild(textBlock);
+      const shownText = textBlock.querySelector(".qtext").innerText;
+      textBlock.remove();
       state = saved;
+      if (!shownText.includes("first line second line"))
+        return mark(false, "question text kept YAML line breaks: " +
+                          JSON.stringify(shownText));
       return mark(true, code);
     } catch (e) { return mark(false, String(e)); }
   })();

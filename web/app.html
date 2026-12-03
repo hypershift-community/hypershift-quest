@@ -479,7 +479,7 @@ function questionBlock(interactive) {
         <span class="chip cat-">depth ${q.depth}</span></span>
       <span class="muted">question ${state.round + 1}/${state.totalRounds}</span>
     </div>
-    <div style="font-size:19px;font-weight:600;margin:6px 0 4px;white-space:pre-wrap">${linkify(q.text)}</div>
+    <div class="qtext" style="font-size:19px;font-weight:600;margin:6px 0 4px">${linkify(q.text)}</div>
     <div class="timer" id="timer"><div></div></div>` +
     questionBody(q, interactive) + "";
   if (state.reveal) {
