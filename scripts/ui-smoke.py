@@ -95,16 +95,66 @@ HOST_DRIVER = DRIVER_HEAD + """
         state = saved;
         return mark(false, "multi-select toggling did not update the set");
       }
+      // The selection survives a re-render (another player answering).
+      const multiRerender = document.createElement("div");
+      multiRerender.innerHTML = questionBody(state.question, true);
+      const rerenderedOpts = multiRerender.querySelectorAll(".opt");
+      if (!rerenderedOpts[0].classList.contains("picked") ||
+          !rerenderedOpts[1].classList.contains("picked")) {
+        state = saved;
+        return mark(false, "selected options lost on re-render");
+      }
+      multiRerender.remove();
       multiOpts[0].click();
       if (multiOpts[0].classList.contains("picked") || lock.disabled) {
         state = saved;
         return mark(false, "multi-select could not deselect");
       }
+      // Once locked, the option toggles and the lock button render disabled.
+      draft.locked = true;
+      const lockedMulti = document.createElement("div");
+      lockedMulti.innerHTML = questionBody(state.question, true);
+      const lockedOpts = [...lockedMulti.querySelectorAll(".opt")];
+      const lockedBtn = lockedMulti.querySelector("#send-mcq");
+      if (!lockedBtn || !lockedBtn.disabled || lockedOpts.some(b => !b.disabled)) {
+        state = saved;
+        return mark(false, "locked multi-select controls are still active");
+      }
+      lockedMulti.remove();
+      draft.locked = false;
       state.question.multi = false;
       if (questionBody(state.question, true).includes('id="send-mcq"')) {
         state = saved;
         return mark(false, "single-answer mcq rendered a lock button");
       }
+      // A locked single-choice answer keeps the chosen option marked.
+      draft = { key: `${code}:0`, ids: [1], locked: true, text: "" };
+      const singleLocked = document.createElement("div");
+      singleLocked.innerHTML = questionBody(state.question, true);
+      const singleOpts = singleLocked.querySelectorAll(".opt");
+      if (!singleOpts[1].classList.contains("picked") ||
+          singleOpts[0].classList.contains("picked") ||
+          !singleOpts[0].disabled || !singleOpts[1].disabled) {
+        state = saved;
+        return mark(false, "locked single-choice selection is not marked");
+      }
+      singleLocked.remove();
+      // At reveal the player's pick stays marked while the correct
+      // option is highlighted.
+      state.phase = "reveal";
+      state.reveal = { correctIds: [1] };
+      draft = { key: `${code}:0`, ids: [0], locked: true, text: "" };
+      const revealed = document.createElement("div");
+      revealed.innerHTML = questionBody(state.question, false);
+      const revealedOpts = revealed.querySelectorAll(".opt");
+      if (!revealedOpts[0].classList.contains("picked") ||
+          !revealedOpts[1].classList.contains("correct")) {
+        state = saved;
+        return mark(false, "reveal does not show the player's selection");
+      }
+      revealed.remove();
+      state.phase = "question";
+      state.reveal = null;
       draft = { key: "", ids: [], locked: false, text: "" };
 
       // YAML literal blocks wrap prose at the authoring width. The
@@ -140,12 +190,25 @@ HOST_DRIVER = DRIVER_HEAD + """
       document.body.appendChild(openTwo);
       wireAnswerControls(openTwo, code, "pid");
       const restored = openTwo.querySelector("#ans").value;
+      // Once locked, the textarea and button render disabled and the
+      // submitted text stays visible but read-only.
+      draft.locked = true;
+      const openLocked = document.createElement("div");
+      openLocked.innerHTML = questionBody(state.question, true);
+      const lockedArea = openLocked.querySelector("#ans");
+      const lockedSend = openLocked.querySelector("#send");
+      const lockedOk = !!lockedArea && !!lockedSend &&
+        lockedArea.disabled && lockedSend.disabled &&
+        lockedArea.value === "half-typed answer";
+      openLocked.remove();
       openOne.remove(); openTwo.remove();
       draft = { key: "", ids: [], locked: false, text: "" };
       state = saved;
       if (restored !== "half-typed answer")
         return mark(false, "open-answer draft lost on re-render: " +
                           JSON.stringify(restored));
+      if (!lockedOk)
+        return mark(false, "locked open answer is still editable or empty");
       return mark(true, code);
     } catch (e) { return mark(false, String(e)); }
   })();

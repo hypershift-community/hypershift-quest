@@ -96,7 +96,9 @@
   .opts { display: grid; gap: 10px; }
   @media (min-width: 700px) { .opts.two { grid-template-columns: 1fr 1fr; } }
   .opt { text-align: left; padding: 14px; font-size: 16px; line-height: 1.35; }
-  .opt.picked { outline: 2px solid var(--gold); }
+  .opt:disabled { opacity: 1; }
+  .opt.picked { outline: 3px solid var(--gold); outline-offset: 1px; }
+  .opt.picked::after { content: " ✓"; color: var(--gold); font-weight: 800; }
   .opt.correct { background: #1a4326; border-color: #2ea043; }
   .opt.wrong { background: #4a1d24; border-color: var(--kv); opacity: .8; }
   .why { border-left: 3px solid var(--gold); padding-left: 12px; margin-top: 14px; }
@@ -500,20 +502,38 @@ function questionBlock(interactive) {
   return html;
 }
 
+// answerDraft is the per-room, per-round answer draft. It survives SSE
+// re-renders; locked means the answer is submitted and the controls must
+// render disabled.
+function answerDraft() {
+  const key = state ? `${state.code}:${state.round}` : "";
+  if (draft.key !== key) draft = { key, ids: [], locked: false, text: "" };
+  return draft;
+}
+
 function questionBody(q, interactive) {
+  // The draft is read even when not interactive so the reveal can still
+  // mark the options this player selected.
+  const d = answerDraft();
   if (q.format === "mcq") {
     const multi = q.multi && interactive;
-    const hint = multi ? `<p class="muted" style="margin-bottom:8px">Select every correct answer, then lock in.</p>` : "";
+    const locked = !!(d && d.locked);
+    const hint = multi && !locked
+      ? `<p class="muted" style="margin-bottom:8px">Select every correct answer, then lock in.</p>` : "";
     const opts = `<div class="opts ${q.options.length === 4 ? "two" : ""}">` +
-      q.options.map((o) =>
-        `<button class="opt ${optionClass(o)}" data-id="${o.id}" ${interactive ? "" : "disabled"}>${esc(o.text)}</button>`
-      ).join("") + "</div>";
-    return hint + opts + (multi
-      ? `<button class="primary" id="send-mcq" style="margin-top:10px;width:100%" disabled>Lock in answer</button>` : "");
+      q.options.map((o) => {
+        const picked = d && d.ids.includes(o.id) ? " picked" : "";
+        return `<button class="opt ${optionClass(o)}${picked}" data-id="${o.id}" ${interactive && !locked ? "" : "disabled"}>${esc(o.text)}</button>`;
+      }).join("") + "</div>";
+    if (!multi) return hint + opts;
+    const off = locked || !d.ids.length;
+    return hint + opts +
+      `<button class="primary" id="send-mcq" style="margin-top:10px;width:100%" ${off ? "disabled" : ""}>${locked ? "Answer locked in ✓" : "Lock in answer"}</button>`;
   }
   if (interactive) {
-    return `<textarea id="ans" rows="5" placeholder="Your answer, in your own words…"></textarea>
-      <button class="primary" id="send" style="margin-top:10px">Lock in answer</button>`;
+    const locked = d.locked;
+    return `<textarea id="ans" rows="5" placeholder="Your answer, in your own words…" ${locked ? "disabled" : ""}>${esc(d.text)}</textarea>
+      <button class="primary" id="send" style="margin-top:10px" ${locked ? "disabled" : ""}>${locked ? "Answer locked in ✓" : "Lock in answer"}</button>`;
   }
   return `<p class="muted">Open answer — players submit text and the game master grades it against the question's rubric.</p>`;
 }
@@ -526,39 +546,38 @@ function optionClass(o) {
 // wireAnswerControls attaches the answering behaviour to a live question:
 // single-choice mcq locks on click, multi-select mcq toggles options until
 // the player locks the set in, and open formats submit the textarea.
+// Locked controls are rendered disabled by questionBody, so a re-render
+// that races the response cannot re-enable them.
 function wireAnswerControls(main, code, playerId) {
   const q = state.question;
-  const key = `${code}:${state.round}`;
-  if (draft.key !== key) draft = { key, ids: [], locked: false, text: "" };
+  const d = answerDraft();
+  if (d.locked) return;
   const opts = [...main.querySelectorAll(".opt")];
   if (q.format === "mcq" && q.multi) {
-    const picked = new Set(draft.ids);
+    const picked = new Set(d.ids);
     const lock = main.querySelector("#send-mcq");
     opts.forEach(btn => {
-      if (picked.has(+btn.dataset.id)) btn.classList.add("picked");
       btn.onclick = () => {
-        if (draft.locked) return;
         const id = +btn.dataset.id;
         if (picked.has(id)) { picked.delete(id); btn.classList.remove("picked"); }
         else { picked.add(id); btn.classList.add("picked"); }
-        draft.ids = [...picked];
+        d.ids = [...picked];
         if (lock) lock.disabled = picked.size === 0;
       };
     });
-    if (lock) lock.disabled = picked.size === 0;
-    if (lock && draft.locked) {
-      lock.textContent = "Answer locked in ✓";
-      opts.forEach(b => { b.disabled = true; b.classList.remove("picked"); });
-    } else if (lock) {
+    if (lock) {
+      lock.disabled = picked.size === 0;
       lock.onclick = async () => {
         if (!picked.size) return;
+        d.ids = [...picked];
+        d.locked = true;
+        render();
         try {
-          await api(`/api/rooms/${code}/answer`, { playerId, optionIds: [...picked] });
-          draft.locked = true;
-          lock.disabled = true;
-          lock.textContent = "Answer locked in ✓";
-          opts.forEach(b => { b.disabled = true; b.classList.remove("picked"); });
-        } catch (e) { /* already answered or timed out */ }
+          await api(`/api/rooms/${code}/answer`, { playerId, optionIds: d.ids });
+        } catch (e) {
+          d.locked = false;
+          render();
+        }
       };
     }
     return;
@@ -566,10 +585,15 @@ function wireAnswerControls(main, code, playerId) {
   if (q.format === "mcq") {
     opts.forEach(btn => {
       btn.onclick = async () => {
+        d.ids = [+btn.dataset.id];
+        d.locked = true;
+        render();
         try {
-          await api(`/api/rooms/${code}/answer`, { playerId, optionId: +btn.dataset.id });
-          btn.style.outline = "2px solid var(--gold)";
-        } catch (e) { /* already answered, timed out, … */ }
+          await api(`/api/rooms/${code}/answer`, { playerId, optionId: d.ids[0] });
+        } catch (e) {
+          d.locked = false;
+          render();
+        }
       };
     });
     return;
@@ -577,44 +601,37 @@ function wireAnswerControls(main, code, playerId) {
   const area = main.querySelector("#ans");
   const send = main.querySelector("#send");
   if (area) {
-    area.value = draft.text;
     area.oninput = () => {
-      draft.text = area.value;
-      draft.selStart = area.selectionStart;
-      draft.selEnd = area.selectionEnd;
+      d.text = area.value;
+      d.selStart = area.selectionStart;
+      d.selEnd = area.selectionEnd;
     };
-    area.onfocus = () => { draft.focused = true; };
-    area.onblur = () => { draft.focused = false; };
-    if (draft.locked) area.disabled = true;
+    area.onfocus = () => { d.focused = true; };
+    area.onblur = () => { d.focused = false; };
     // A broadcast re-render while typing rebuilds the textarea; put the
     // caret back where it was.
-    if (draft.focused && !draft.locked) {
+    if (d.focused) {
       area.focus();
       try {
-        area.setSelectionRange(draft.selStart ?? area.value.length,
-                               draft.selEnd ?? area.value.length);
+        area.setSelectionRange(d.selStart ?? area.value.length,
+                               d.selEnd ?? area.value.length);
       } catch (e) { /* selection unsupported */ }
     }
   }
-  if (send) {
-    if (draft.locked) {
-      send.disabled = true;
-      send.textContent = "Answer locked in ✓";
-    } else {
-      send.onclick = async () => {
-        const t = (area ? area.value : "").trim();
-        if (!t) return;
-        try {
-          await api(`/api/rooms/${code}/answer`, { playerId, text: t });
-          draft.locked = true;
-          draft.text = "";
-          draft.focused = false;
-          if (area) { area.disabled = true; area.value = ""; }
-          send.disabled = true; send.textContent = "Answer locked in ✓";
-        } catch (e) { /* already answered or timed out */ }
-      };
+  if (send) send.onclick = async () => {
+    const t = area ? area.value.trim() : "";
+    if (!t) return;
+    d.text = t;
+    d.locked = true;
+    d.focused = false;
+    render();
+    try {
+      await api(`/api/rooms/${code}/answer`, { playerId, text: t });
+    } catch (e) {
+      d.locked = false;
+      render();
     }
-  }
+  };
 }
 
 function startTimer() {
