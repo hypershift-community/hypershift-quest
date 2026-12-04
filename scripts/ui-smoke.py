@@ -3,10 +3,12 @@
 
 Drives the real web/app.html in headless Chrome/Chromium through two flows:
 
-  * create an empty room and render the host console. This is the
-    regression test for the server sending "players": null, which made
-    the host view throw before its first render.
-  * join a room, start the game and render the question intro.
+  * create an empty room and render the host console, including its
+    per-player remove button. This is the regression test for the server
+    sending "players": null, which made the host view throw before its
+    first render.
+  * join a room, start the game, render the question intro, and fall back
+    to the join screen when the host removes the player.
   * open /board?code=... and render the board with its players.
 
 The app is served from a local proxy that also forwards /api to the Go
@@ -250,6 +252,26 @@ HOST_DRIVER = DRIVER_HEAD + """
       stRevealed.phase = "reveal";
       if (onlyAnswersChanged(stBase, stRevealed))
         return mark(false, "phase change was treated as answered-only");
+
+      // Every host leaderboard row carries a remove button, and clicking
+      // it removes that player from the room.
+      await api(`/api/rooms/${code}/join`, {name: "Remove Me"});
+      state = await api(`/api/rooms/${code}/state`);
+      render();
+      const removeBtn = document.querySelector('button[data-remove="Remove Me"]');
+      if (!removeBtn) return mark(false, "host row has no remove button");
+      removeBtn.click();
+      let gone = false;
+      for (let i = 0; i < 10 && !gone; i++) {
+        await new Promise(r => setTimeout(r, 200));
+        const after = await api(`/api/rooms/${code}/state`);
+        gone = !after.players.some(p => p.name === "Remove Me");
+      }
+      if (!gone) return mark(false, "remove button did not remove the player");
+      state = await api(`/api/rooms/${code}/state`);
+      render();
+      if (document.querySelector('button[data-remove="Remove Me"]'))
+        return mark(false, "removed player still in the host console");
       return mark(true, code);
     } catch (e) { return mark(false, String(e)); }
   })();
@@ -302,6 +324,17 @@ PLAYER_DRIVER = DRIVER_HEAD + """
         return mark(false, "format intro missing: " + text.slice(0, 140));
       if (document.querySelector(".opt") || document.getElementById("ans"))
         return mark(false, "answer controls visible during intro");
+
+      // Removing the player mid-game makes the next snapshot drop the
+      // stored identity and return this page to the join screen. The
+      // proxy's SSE connection is one-shot, so drive the real handler
+      // with the fresh state (unless a reconnect already did).
+      await api(`/api/rooms/${code}/host/remove`, {hostId: host, name: "Player One"});
+      const removed = await api(`/api/rooms/${code}/state`);
+      if (es) es.onmessage({ data: JSON.stringify(removed) });
+      text = document.getElementById("app").innerText || "";
+      if (!document.getElementById("go") || !text.includes("Join"))
+        return mark(false, "removed player did not fall back to the join screen");
       return mark(true, code);
     } catch (e) { return mark(false, String(e)); }
   })();

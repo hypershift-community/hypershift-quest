@@ -88,6 +88,16 @@ lobby → question → ┬→ reveal → (host: next) → question … → finis
   not already serving (prebuilt binary when fresh, otherwise `go build`)
   and stops only a server it started; `--server URL` attaches instead.
   The player advances from each reveal with a Continue button.
+- **Messy game nights.** Normal rooms accept joins until the game
+  finishes: a latecomer starts at tile 1 with 0 points and can answer the
+  round already live (solo rooms stay lobby-only). The host removes a
+  player by name with `POST /api/rooms/{code}/host/remove` (`hostId` and
+  `name`, case-insensitive); removing the last player a live round waits
+  for closes it exactly as an answer would, and the removed browser
+  returns to the join screen. A player who misses `idleSkipRounds` (2)
+  consecutive rounds stops counting toward "everyone answered" until they
+  answer again, so one closed laptop cannot hold every round to its full
+  timer. The host console shows a remove button on each player row.
 - All transitions happen under `Room.mu`; `broadcast()` sends a **full state
   snapshot** to every SSE subscriber (simple and reconnect-friendly — no
   diffing).

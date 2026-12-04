@@ -162,6 +162,7 @@ func (h *Hub) HostAction(r *http.Request) (any, error) {
 	}
 	var body struct {
 		HostID string `json:"hostId"`
+		Name   string `json:"name"`
 	}
 	json.NewDecoder(r.Body).Decode(&body)
 	if body.HostID != room.hostID {
@@ -174,6 +175,8 @@ func (h *Hub) HostAction(r *http.Request) (any, error) {
 		return nil, room.next()
 	case "end":
 		return nil, room.end()
+	case "remove":
+		return nil, room.remove(body.Name)
 	default:
 		return nil, fmt.Errorf("unknown host action %q", r.PathValue("action"))
 	}
@@ -248,22 +251,30 @@ func (h *Hub) HostView(r *http.Request) (any, error) {
 // --------------------------------------------------------------- room ---
 
 type Player struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	Score         int       `json:"score"`
-	Tile          int       `json:"tile"`
-	Streak        int       `json:"streak"`
-	Answered      bool      `json:"answered"`
-	LastCorrect   bool      `json:"lastCorrect"`
-	LastGained    int       `json:"lastGained"`
-	LastFeedback  string    `json:"lastFeedback,omitempty"`
-	choice        []int     // internal: option indices chosen this round (mcq, sorted set)
-	answerText    string    // internal: submitted text (open formats)
-	answeredAt    time.Time // internal: when the answer was accepted this round
-	graded        bool      // internal: grade recorded for this round
-	gradeGained   int       // internal: points awarded by the grader
-	gradeFeedback string    // internal: grader feedback shown at reveal
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Score          int       `json:"score"`
+	Tile           int       `json:"tile"`
+	Streak         int       `json:"streak"`
+	Answered       bool      `json:"answered"`
+	LastCorrect    bool      `json:"lastCorrect"`
+	LastGained     int       `json:"lastGained"`
+	LastFeedback   string    `json:"lastFeedback,omitempty"`
+	choice         []int     // internal: option indices chosen this round (mcq, sorted set)
+	answerText     string    // internal: submitted text (open formats)
+	answeredAt     time.Time // internal: when the answer was accepted this round
+	graded         bool      // internal: grade recorded for this round
+	gradeGained    int       // internal: points awarded by the grader
+	gradeFeedback  string    // internal: grader feedback shown at reveal
+	idleRounds     int       // internal: consecutive rounds missed; auto-skipped at idleSkipRounds
+	joinedMidRound bool      // internal: joined while a round was live, so that round does not count as missed
 }
+
+// idleSkipRounds is how many consecutive rounds a player may miss before
+// the room stops waiting for them when deciding whether everyone answered.
+// The count resets as soon as they answer again. This keeps one closed
+// laptop from running every round to its full timer.
+const idleSkipRounds = 2
 
 type Room struct {
 	Code   string
@@ -366,10 +377,14 @@ func (r *Room) join(name string) (any, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.touch()
-	if r.phase != "lobby" {
-		return nil, fmt.Errorf("the game already started")
+	if r.phase == "finished" {
+		return nil, fmt.Errorf("the game is over")
 	}
-	if r.solo && len(r.players) > 0 {
+	// Normal rooms accept latecomers while a round is live: real game
+	// nights are messy, and a player who arrives after the lobby should
+	// still be able to play. Solo runs keep their single player and stay
+	// lobby-only, because there is no roller rotation to join yet.
+	if r.solo && (r.phase != "lobby" || len(r.players) > 0) {
 		return nil, fmt.Errorf("this solo run already has its player")
 	}
 	// The UI highlights "you" by name, so names must identify one player.
@@ -379,10 +394,76 @@ func (r *Room) join(name string) (any, error) {
 		}
 	}
 	id := randomID("p")
-	r.players[id] = &Player{ID: id, Name: name, Tile: 1}
+	p := &Player{ID: id, Name: name, Tile: 1}
+	// A round is already under way: do not charge the newcomer a missed
+	// round for the partial one they walked into.
+	if r.phase == "question" || r.phase == "grading" {
+		p.joinedMidRound = true
+	}
+	r.players[id] = p
 	r.order = append(r.order, id)
 	r.broadcast()
-	return map[string]string{"playerId": id, "code": r.Code}, nil
+	// The name is truncated at the byte cap; return what the server kept
+	// so the browser can match itself against the public player list.
+	return map[string]string{"playerId": id, "code": r.Code, "name": name}, nil
+}
+
+// remove drops a player by name, for the host console. Names are unique
+// case-insensitively, so a trimmed, case-insensitive match identifies one
+// player. Removing the last player a live round is waiting for closes the
+// round exactly as answer() would, so a departed player cannot stall it.
+func (r *Room) remove(name string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.touch()
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("a name is required")
+	}
+	if r.solo {
+		return fmt.Errorf("cannot remove players from a solo run")
+	}
+	idx := -1
+	for i, id := range r.order {
+		if strings.EqualFold(r.players[id].Name, name) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return fmt.Errorf("no player named %q in this room", name)
+	}
+	id := r.order[idx]
+	p := r.players[id]
+	delete(r.players, id)
+	r.order = append(r.order[:idx], r.order[idx+1:]...)
+	// A removed player must not linger in the standings or in a reveal
+	// that is already up. Recorded winners are a display list, not a
+	// credential, so dropping the name is enough.
+	if len(r.winners) > 0 {
+		kept := r.winners[:0]
+		for _, w := range r.winners {
+			if w != p.Name {
+				kept = append(kept, w)
+			}
+		}
+		r.winners = kept
+	}
+	if r.reveal != nil {
+		kept := r.reveal.Results[:0]
+		for _, res := range r.reveal.Results {
+			if res.Name != p.Name {
+				kept = append(kept, res)
+			}
+		}
+		r.reveal.Results = kept
+	}
+	if r.phase == "question" && r.allAnsweredLocked() {
+		r.finishQuestionLocked()
+		return nil
+	}
+	r.broadcast()
+	return nil
 }
 
 func (r *Room) start() error {
@@ -526,13 +607,40 @@ func (r *Room) answer(playerID string, optionIDs []int, text string) error {
 	return nil
 }
 
+// allAnsweredLocked reports whether the room can stop waiting for answers.
+// Players auto-skipped after idleSkipRounds consecutive misses no longer
+// count until they answer again, so one closed laptop cannot hold a round
+// to its full timer.
 func (r *Room) allAnsweredLocked() bool {
 	for _, id := range r.order {
-		if !r.players[id].Answered {
-			return false
+		p := r.players[id]
+		if p.Answered {
+			continue
 		}
+		if p.idleRounds >= idleSkipRounds {
+			continue
+		}
+		return false
 	}
 	return true
+}
+
+// countMissedLocked updates the consecutive-miss counters when a round
+// closes. An answer (or a mid-round join, which is not the player's
+// fault) resets the count; a missed round increments it.
+func (r *Room) countMissedLocked() {
+	for _, id := range r.order {
+		p := r.players[id]
+		switch {
+		case p.joinedMidRound:
+			p.joinedMidRound = false
+			p.idleRounds = 0
+		case p.Answered:
+			p.idleRounds = 0
+		default:
+			p.idleRounds++
+		}
+	}
 }
 
 // correctOptionIDs returns the original indices of the correct options,
@@ -617,6 +725,7 @@ func (r *Room) evaluateLocked() {
 		p.LastCorrect, p.LastGained = res.Correct, res.Gained
 		rev.Results = append(rev.Results, res)
 	}
+	r.countMissedLocked()
 	r.settleWinnerLocked()
 	r.reveal = rev
 	r.phase = "reveal"
@@ -812,6 +921,7 @@ func (r *Room) completeGradingLocked() {
 		p.LastCorrect, p.LastGained, p.LastFeedback = res.Correct, res.Gained, res.Feedback
 		rev.Results = append(rev.Results, res)
 	}
+	r.countMissedLocked()
 	r.settleWinnerLocked()
 	r.reveal = rev
 	r.phase = "reveal"

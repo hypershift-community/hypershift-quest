@@ -51,6 +51,7 @@
   .gained { color: var(--net); font-weight: 700; }
   .moved { color: var(--arch); font-weight: 700; }
   .lost { color: var(--kv); }
+  button.remove { padding: 3px 8px; font-size: 12px; border-color: var(--kv); color: var(--kv); }
 
   /* board */
   .board { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
@@ -184,7 +185,7 @@ function playerJoinScreen(err) {
       <h1><span class="die">🎲</span> HyperShift Quest</h1>
       <p class="sub">The HyperShift board game — race your token to tile 24.</p>
       <div class="row">
-        <input id="code" placeholder="Room code" maxlength="4" autocapitalize="characters" style="text-transform:uppercase">
+        <input id="code" placeholder="Room code" maxlength="4" autocapitalize="characters" style="text-transform:uppercase" value="${esc(store.get(LS.code) || "")}">
         <input id="name" placeholder="Your name" maxlength="24">
       </div>
       <div class="error">${esc(err || "")}</div>
@@ -200,7 +201,9 @@ function playerJoinScreen(err) {
       const who = nameInput.value.trim();
       if (!room || !who) { playerJoinScreen("Room code and name are required."); return; }
       const res = await api(`/api/rooms/${room}/join`, { name: who });
-      store.set(LS.player, res.playerId); store.set(LS.name, who); store.set(LS.code, res.code);
+      // The server truncates names at a byte cap; use the name it kept so
+      // "you" highlighting and removal detection match the public list.
+      store.set(LS.player, res.playerId); store.set(LS.name, res.name || who); store.set(LS.code, res.code);
       connect(res.code);
     } catch (e) { playerJoinScreen(e.message); }
   };
@@ -248,6 +251,18 @@ function connect(code) {
   es.onmessage = (m) => {
     const prev = state;
     state = JSON.parse(m.data);
+    // The host can remove a player mid-game. Public state carries no
+    // player ids, so identity is the server-canonical, unique name; when
+    // it disappears, drop the stored credentials and go back to join.
+    const me = store.get(LS.name);
+    if (ROLE === "player" && store.get(LS.player) && me &&
+        !(state.players || []).some((p) => p.name === me)) {
+      es.close(); es = null;
+      store.del(LS.player); store.del(LS.name);
+      state = null;
+      render();
+      return;
+    }
     if (onlyAnswersChanged(prev, state)) return;
     render();
   };
@@ -297,7 +312,7 @@ function soloStartScreen(code, err) {
     try {
       const res = await api(`/api/rooms/${code}/join`, { name });
       store.set(LS.player, res.playerId);
-      store.set(LS.name, name);
+      store.set(LS.name, res.name || name);
       await api(`/api/rooms/${code}/solo/start`, { playerId: res.playerId });
       connect(code);
       state = await api(`/api/rooms/${code}/state`);
@@ -467,16 +482,19 @@ function showIntro(container) {
   scheduleIntro();
 }
 
-function leaderboard() {
+// leaderboard renders the standings. The host console passes withRemove
+// to get a remove button on every row; the public views never show it.
+function leaderboard(withRemove) {
   const rows = (state.players || []).slice().sort((a, b) => b.score - a.score || b.tile - a.tile);
   const me = store.get(LS.name);
-  return `<table><tr><th>#</th><th>Player</th><th class="num">Tile</th><th class="num">Score</th></tr>` +
+  return `<table><tr><th>#</th><th>Player</th><th class="num">Tile</th><th class="num">Score</th>${withRemove ? "<th></th>" : ""}</tr>` +
     rows.map((p, i) => `
       <tr class="${me && p.name === me ? "me" : ""}">
         <td>${i + 1}</td>
         <td>${esc(p.name)} ${p.streak >= 2 ? '<span class="streak">🔥' + p.streak + "</span>" : ""}</td>
         <td class="num">${p.tile}/24</td>
         <td class="num">${p.score}${p.lastGained ? ` <span class="${p.lastCorrect ? "gained" : "lost"}">${p.lastCorrect ? "+" + p.lastGained : "✗"}</span>` : ""}</td>
+        ${withRemove ? `<td class="num"><button class="remove" data-remove="${esc(p.name)}" title="Remove ${esc(p.name)}">Remove</button></td>` : ""}
       </tr>`).join("") + "</table>";
 }
 
@@ -746,7 +764,7 @@ function renderHost(app) {
     ${header(`host console — room <b class="big" style="font-size:24px">${esc(state.code)}</b> · game-master key <code>${esc(store.get(LS.host))}</code>`)}
     <div class="flex2"><div id="main"></div>
     <div>
-      <div class="card"><h3 style="margin-bottom:8px">Players</h3>${leaderboard()}
+      <div class="card"><h3 style="margin-bottom:8px">Players</h3>${leaderboard(true)}
         <div class="row" style="margin-top:12px">
           ${hostButton("start", "Start game", state.phase === "lobby" && state.players.length > 0)}
           ${hostButton("next", state.phase === "reveal" ? "Next question" : "Skip / next", state.phase === "question" || state.phase === "reveal")}
@@ -782,6 +800,12 @@ function renderHost(app) {
   shell.querySelectorAll("button[data-action]").forEach(b => {
     b.onclick = async () => {
       try { await api(`/api/rooms/${state.code}/host/${b.dataset.action}`, { hostId: store.get(LS.host) }); }
+      catch (e) { alert(e.message); }
+    };
+  });
+  shell.querySelectorAll("button[data-remove]").forEach(b => {
+    b.onclick = async () => {
+      try { await api(`/api/rooms/${state.code}/host/remove`, { hostId: store.get(LS.host), name: b.dataset.remove }); }
       catch (e) { alert(e.message); }
     };
   });
