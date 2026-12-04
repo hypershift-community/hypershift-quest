@@ -17,7 +17,7 @@
 # when Go is available. With --server URL, the server is assumed to be
 # managed elsewhere: the launcher only attaches.
 #
-# --hs-root defaults to the config's bank.path, like
+# --hs-root defaults to the HYPERSHIFT_ROOT environment variable, like
 # scripts/claude-gamemaster.sh. --no-open only prints the room URL.
 set -euo pipefail
 ORIG_PWD="$PWD"
@@ -95,7 +95,18 @@ if [ -z "$SERVER" ]; then
 fi
 SERVER="${SERVER%/}"
 if [ -z "$HSROOT" ] && [ "$HSROOT_SET" -eq 0 ]; then
-  HSROOT="$(cfg bank.path)"
+  HSROOT="${HYPERSHIFT_ROOT:-}"
+fi
+# A leftover [bank].path is no longer a server setting. Keep it working
+# for grader source verification and say where the setting moved.
+if [ -z "$HSROOT" ] && [ "$HSROOT_SET" -eq 0 ]; then
+  LEGACY="$(cfg bank.path)"
+  if [ -n "$LEGACY" ]; then
+    echo "warning: quest.toml [bank].path is no longer a server setting;" \
+      "using it for grader source verification only." \
+      "Set HYPERSHIFT_ROOT or pass --hs-root." >&2
+    HSROOT="$LEGACY"
+  fi
 fi
 if [ -n "$HSROOT" ]; then
   [ -d "$HSROOT" ] || { echo "hs-root $HSROOT is not a directory" >&2; exit 2; }

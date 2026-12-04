@@ -1,7 +1,6 @@
 # Community cards: EgressIP, Konnectivity publishing and VRRP ingress.
 # These complement the Konnectivity coverage in bank/networking.yaml.
-# scripts/sync-bank.sh never touches this file. Source paths are relative
-# to openshift/hypershift.
+# Source paths are relative to openshift/hypershift.
 
 - id: net-egressip-cncc-platforms
   topic: networking

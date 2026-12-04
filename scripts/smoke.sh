@@ -92,8 +92,6 @@ addr = "127.0.0.1:$PORT"
 intro_seconds = 0
 rounds = 1
 formats = ["mcq"]
-[bank]
-path = "$DIR/multi-bank"
 EOF
 cat > "$DIR/solo.toml" <<EOF
 addr = "127.0.0.1:$PORT"
@@ -150,11 +148,13 @@ FAKE
 chmod +x "$DIR/bin/claude"
 
 run_phase () {
-  local CFG="$1" SCRIPT="$2" START="${3:-yes}"
+  local CFG="$1" SCRIPT="$2" START="${3:-yes}" BANK="${4:-}"
   PID=""
   B="http://127.0.0.1:$PORT"
   if [ "$START" = "yes" ]; then
-    "$BIN" -config "$CFG" >/dev/null 2>&1 &
+    local args=(-config "$CFG")
+    if [ -n "$BANK" ]; then args+=(-bank "$BANK"); fi
+    "$BIN" "${args[@]}" >/dev/null 2>&1 &
     PID=$!
     trap 'kill $PID 2>/dev/null || true' EXIT
     sleep 1
@@ -533,7 +533,7 @@ PYEOF
 }
 
 run_phase "$DIR/mcq.toml" mcq
-run_phase "$DIR/multi.toml" multi
+run_phase "$DIR/multi.toml" multi yes "$DIR/multi-bank"
 run_phase "$DIR/open.toml" open
 run_phase "$DIR/seconds.toml" seconds
 run_phase "$DIR/timer.toml" timer

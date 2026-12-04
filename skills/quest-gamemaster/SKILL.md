@@ -125,8 +125,8 @@ automatically; post the proportional point award (0..`base`) as `gained`.
 - Grade only from the rubric and the cited source — never from your own
   opinion of the "real" answer if it contradicts them.
 - If the cited source has drifted and a player is arguably right, award
-  full credit, say so in the feedback, and suggest fixing the card
-  upstream.
+  full credit, say so in the feedback, and suggest fixing the card in the
+  active bank (`bank/` by default, or the directory passed with `-bank`).
 - Never reveal answers or rubrics to players — only the host console and
   the grading queue see them, and it stays that way.
 - If the room state is `question` for a long time, the round may be an

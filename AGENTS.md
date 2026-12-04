@@ -7,25 +7,25 @@ This file provides guidance to AI coding agents working in this repository.
 HyperShift Quest is a Kahoot-style multiplayer quiz server: one host runs it
 on the company network, players join from browsers, and everyone races tokens
 across the 24-tile quest board by answering timed questions about HyperShift.
-It consumes the question bank maintained in
-[openshift/hypershift](https://github.com/openshift/hypershift) under
-`skills/hypershift-quiz/` (113 questions, six categories, four formats), which
-also powers the chat-native solo game in that repo. This repo is the party
-game: same bank, multiplayer rules. See `ARCHITECTURE.md` for the design
-reference, invariants and test-harness details behind this guide.
+It owns the question bank in `bank/` (120 cards, six categories, four
+formats) and this repository is its canonical home. Cards cite files in
+[openshift/hypershift](https://github.com/openshift/hypershift) as their
+source, but the bank itself is edited and reviewed here. See
+`ARCHITECTURE.md` for the design reference, invariants and test-harness
+details behind this guide.
 
 ## Repository map
 
 | Path | Role |
 |------|------|
 | `ARCHITECTURE.md` | Design, invariants, testing facilities — the deep reference |
-| `main.go` | TOML config, HTTP routes, embedded assets, entrypoint |
-| `bank.go` | Question/Option/Rubric/Board types; `LoadBank` (local checkout or embedded) |
+| `main.go` | TOML config, `-bank` flag, HTTP routes, embedded assets, entrypoint |
+| `bank.go` | Question/Option/Rubric/Board types; `LoadBank` (a directory of YAML or embedded) |
 | `game.go` | Hub/Room/Player, game state machine, SSE, scoring |
 | `web/app.html` | The entire UI — one page, role picked by path (`/`, `/host`, `/board`) |
-| `bank/` | Question YAML (synced from upstream) + `board.yaml` + `local.yaml` (community cards) |
+| `bank/` | Canonical question YAML + `board.yaml`; `local.yaml` holds community cards |
 | `skills/quest-gamemaster/` | Grading rules for open-format rounds — implemented by `scripts/game-master.py`, usable manually |
-| `scripts/` | `sync-bank.sh`, `lint-bank.py`, `smoke.sh`, `gm` (server client), `game-master.py` (grading orchestrator), `gm-e2e.py` (orchestrator e2e), `ui-smoke.py` (browser smoke), `claude-gamemaster.sh` (launcher), `solo.sh` (single-player launcher) |
+| `scripts/` | `lint-bank.py`, `smoke.sh`, `gm` (server client), `game-master.py` (grading orchestrator), `gm-e2e.py` (orchestrator e2e), `ui-smoke.py` (browser smoke), `claude-gamemaster.sh` (launcher), `solo.sh` (single-player launcher) |
 
 Deliberate constraints: Go stdlib plus only `BurntSushi/toml` and
 `gopkg.in/yaml.v3`; the web UI is a single vanilla-JS file; no database —
@@ -130,7 +130,7 @@ Schema (one YAML list per file):
   why: |              # the lesson shown after the reveal
 ```
 
-Authoring rules, inherited from the upstream skill and enforced by review:
+Authoring rules, enforced by review:
 
 - **Cite files and symbols, never line numbers** — lines rot, symbols survive.
   Write repo-relative paths in full (from the repository root): `web/app.html`
@@ -158,19 +158,21 @@ Authoring rules, inherited from the upstream skill and enforced by review:
 
 ### Where cards live
 
-1. **Canonical:** `openshift/hypershift` → `skills/hypershift-quiz/questions/`.
-   Reviewed like code; PRs there need a Jira reference in the title.
-2. **Synced here:** `bank/*.yaml` via `scripts/sync-bank.sh <hs-checkout>`
-   (or `make sync-bank HS_ROOT=...`). Sync overwrites the upstream category
-   files — never edit those here.
-3. **Community cards:** `bank/local.yaml` — the only bank file sync never
-   touches. Use it for team-specific or experimental cards; upstream good
-   ones when they mature. The loader reads every `*.yaml` in `bank/`, so no
-   code change is needed.
+1. **Canonical:** `bank/*.yaml` in this repository. Edit them here; cards
+   are reviewed like code. `bank/board.yaml` is the 24-tile layout and the
+   loader reads every other `*.yaml` file, so adding a category file needs
+   no code change.
+2. **Community cards:** `bank/local.yaml` — use it for team-specific or
+   experimental cards. Nothing syncs or overwrites it; promote good cards
+   into the category files when they mature.
+3. **Source, not copy:** `source:` points at a file in
+   `openshift/hypershift`, and the server links it from the reveal. The
+   HyperShift repository is the source of truth for the **code and docs the
+   cards teach**, not for the cards themselves.
 
-`source:` paths are relative to the **hypershift** repo, so source checking
-needs a checkout: `make lint HS_ROOT=/path/to/hs-main` (skipped, with a
-warning, when not provided).
+`source:` paths are relative to the **hypershift** repo, so citation
+checking needs a checkout of it: `make lint HS_ROOT=/path/to/hs-main`
+(skipped, with a warning, when not provided).
 
 ## Build, test, verify
 
@@ -213,9 +215,14 @@ The top-level `addr` is the listen address (default `:8080`) and the
 `127.0.0.1:9000`, `0.0.0.0:9000`, `[::]:9000`). The solo and game-master
 launchers read it from the config, and `GM_SERVER` overrides the address
 used by `scripts/gm`/`scripts/game-master.py`.
-`[bank].path` accepts a HyperShift checkout root or the questions directory
-itself and loads the bank live — the server then quizzes whatever branch is
-checked out there. Empty means the embedded bank.
+The bank is this repository's `bank/`, embedded at build time, so there is
+no config field that can point it somewhere else. To edit cards live, start
+the server with `-bank bank/` (or any directory of question YAML); the flag
+is deliberately not in `quest.toml`.
+The solo and game-master launchers take `--hs-root` for grader source
+verification, defaulting to the `HYPERSHIFT_ROOT` environment variable. A
+leftover `[bank].path` in `quest.toml` is ignored by the server (it warns)
+but still supplies the checkout for the launchers, with a warning.
 
 Timers are per format. `[game].seconds_per_question` sets the mcq window
 (30s default) and is the fallback for unknown formats; the open formats

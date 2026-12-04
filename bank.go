@@ -3,18 +3,17 @@ package main
 import (
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
 
-// Question mirrors the HyperShift Quest bank schema (see
-// skills/hypershift-quiz/SKILL.md in openshift/hypershift). The Correct
-// flags and rubrics are server-side only — they are never serialized to
-// clients in the public game state.
+// Question mirrors the HyperShift Quest bank schema (see AGENTS.md).
+// The Correct flags and rubrics are server-side only — they are never
+// serialized to clients in the public game state.
 type Question struct {
 	ID       string   `yaml:"id" json:"id"`
 	Topic    string   `yaml:"topic" json:"topic"`
@@ -56,45 +55,39 @@ type Tile struct {
 	Special  string `yaml:"special" json:"special,omitempty"`
 }
 
-// LoadBank loads the question bank and board. If path is empty the bank
-// embedded in the binary is used. A path may point at a HyperShift
-// repository checkout (the questions directory is derived) or directly at
-// a directory of question YAML files.
-func LoadBank(path string) ([]Question, Board, string, error) {
-	if path == "" {
+// LoadBank loads the question bank and board. An empty dir uses the bank
+// embedded in the binary; otherwise dir must contain the question YAML
+// files (and optionally board.yaml) — this repository's bank/ directory
+// is the canonical source, and the -bank flag points here for live edits.
+func LoadBank(dir string) ([]Question, Board, string, error) {
+	if dir == "" {
 		qs, b, err := readBankFS(embeddedFS())
-		return qs, b, "the embedded bank (sync with scripts/sync-bank.sh)", err
+		if err == nil && len(qs) == 0 {
+			err = fmt.Errorf("embedded bank has no questions")
+		}
+		return qs, b, "the embedded bank", err
 	}
 
-	dir := path
-	if st, err := os.Stat(filepath.Join(path, "skills", "hypershift-quiz", "questions")); err == nil && st.IsDir() {
-		dir = filepath.Join(path, "skills", "hypershift-quiz", "questions")
-	} else if st, err := os.Stat(dir); err != nil {
-		return nil, Board{}, "", fmt.Errorf("bank path %s: %w", path, err)
-	} else if !st.IsDir() {
-		return nil, Board{}, "", fmt.Errorf("bank path %s is not a directory", path)
+	st, err := os.Stat(dir)
+	if err != nil {
+		return nil, Board{}, "", fmt.Errorf("bank dir %s: %w", dir, err)
 	}
-	// The board layout lives next to the questions in the skill dir.
-	boardDir := filepath.Dir(dir)
-	if !fileExists(filepath.Join(boardDir, "board.yaml")) {
-		boardDir = dir
+	if !st.IsDir() {
+		return nil, Board{}, "", fmt.Errorf("bank dir %s is not a directory", dir)
 	}
-
-	qs, _, err := readBankFS(os.DirFS(dir))
+	if _, statErr := fs.Stat(os.DirFS(dir), "board.yaml"); statErr != nil {
+		log.Printf("bank dir %s has no board.yaml; using the default 24-tile board", dir)
+	}
+	qs, b, err := readBankFS(os.DirFS(dir))
 	if err != nil {
 		return nil, Board{}, "", err
 	}
-	var board Board
-	bd, err := os.ReadFile(filepath.Join(boardDir, "board.yaml"))
-	if err == nil {
-		if err := yaml.Unmarshal(bd, &board); err != nil {
-			return nil, Board{}, "", fmt.Errorf("board.yaml: %w", err)
-		}
+	// Refuse an empty bank: the server would start and then panic on the
+	// first round when it indexes the deck.
+	if len(qs) == 0 {
+		return nil, Board{}, "", fmt.Errorf("bank dir %s contains no question YAML files", dir)
 	}
-	if len(board.Tiles) == 0 {
-		board = defaultBoard()
-	}
-	return qs, board, dir, nil
+	return qs, b, dir, nil
 }
 
 func embeddedFS() fs.FS {
@@ -139,13 +132,8 @@ func readBankFS(fsys fs.FS) ([]Question, Board, error) {
 	return qs, board, nil
 }
 
-func fileExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
-}
-
 // defaultBoard is the canonical quest board, used when no board.yaml is
-// present. It matches skills/hypershift-quiz/board.yaml upstream.
+// present. It matches bank/board.yaml.
 func defaultBoard() Board {
 	tiles := []Tile{{N: 1, Type: "start"}, {N: 24, Type: "finish"}, {N: 7, Type: "wild"}}
 	specs := []struct {

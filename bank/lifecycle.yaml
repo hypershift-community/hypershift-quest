@@ -1,4 +1,4 @@
-# Lifecycle questions (create, steady state, upgrade, delete). Schema: skills/hypershift-quiz/SKILL.md
+# Lifecycle questions (create, steady state, upgrade, delete). Schema: AGENTS.md
 - id: life-creation-order
   topic: lifecycle
   depth: 1

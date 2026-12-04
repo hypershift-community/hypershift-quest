@@ -1,4 +1,4 @@
-# Data plane (NodePool / CAPI) questions. Schema: skills/hypershift-quiz/SKILL.md
+# Data plane (NodePool / CAPI) questions. Schema: AGENTS.md
 - id: data-np-creates
   topic: data-plane
   depth: 1

@@ -1,4 +1,4 @@
-# KubeVirt platform questions. Schema and conventions: skills/hypershift-quiz/SKILL.md
+# KubeVirt platform questions. Schema and conventions: AGENTS.md
 - id: kv-what-runs-where
   topic: kubevirt
   depth: 1

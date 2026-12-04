@@ -1,4 +1,4 @@
-# Control plane (CPO / CPOv2) questions. Schema: skills/hypershift-quiz/SKILL.md
+# Control plane (CPO / CPOv2) questions. Schema: AGENTS.md
 - id: cpo-role
   topic: control-plane
   depth: 1

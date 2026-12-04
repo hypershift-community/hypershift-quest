@@ -1,6 +1,12 @@
 # HyperShift Quest server configuration.
 # Copy to quest.toml (gitignored) and adjust, or pass -config <path>.
 # Every field has a working default — the file itself is optional.
+#
+# The question bank is this repository's bank/ directory, embedded in the
+# binary at build time. To load it live while editing cards, run the
+# server with -bank bank/ (or -bank /path/to/questions-dir); that flag is
+# not a config field, so a stale quest.toml can never point the server at
+# an old copy.
 
 # Listen address. Players connect to http://<this-host>:<port>/.
 # The -addr flag overrides this. Any net/http form works: ":9000",
@@ -8,15 +14,6 @@
 # game-master launchers read this value from the config; --server URL
 # overrides it there.
 addr = ":8080"
-
-[bank]
-# Optional: point at a local HyperShift (hs-main) checkout. The question
-# bank is then loaded live from skills/hypershift-quiz/questions/*.yaml,
-# so the server always quizzes whatever branch you have checked out.
-# Accepts either the repository root or the questions directory itself.
-# When empty, the bank embedded in this binary is used (sync it with
-# scripts/sync-bank.sh).
-path = ""
 
 [game]
 # Questions per game (0 = all), shuffled. Solo runs started with

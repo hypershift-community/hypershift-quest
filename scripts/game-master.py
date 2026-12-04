@@ -380,7 +380,8 @@ def main():
     if HS_ROOT:
         print(f"  source verification: {HS_ROOT}", flush=True)
     else:
-        print("  source verification: none (graders have no tools)",
+        print("  source verification: none (graders have no tools; "
+              "set HYPERSHIFT_ROOT or pass --hs-root to enable it)",
               flush=True)
     print(f"  isolation: one fresh isolated Claude session per answer, "
           f"up to {CONCURRENCY} at a time", flush=True)

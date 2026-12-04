@@ -16,9 +16,10 @@
 #   scripts/claude-gamemaster.sh --code ABCD --host-key host-xxxx \
 #       [--server URL] [--hs-root PATH] [--once]
 #
-# --server and --hs-root default to the quest.toml values (addr and
-# bank.path); the bank path doubles as the source-verification checkout.
-# Pass --hs-root '' to disable source verification explicitly.
+# --server defaults to quest.toml's addr; --hs-root defaults to the
+# HYPERSHIFT_ROOT environment variable. The checkout is only for
+# source verification by graders. Pass --hs-root '' to disable it
+# explicitly.
 # --once grades a single round, leaves the room at the reveal, and exits.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -68,7 +69,18 @@ if [ -z "$SERVER" ]; then
   esac
 fi
 if [ -z "$HSROOT" ] && [ "$HSROOT_SET" -eq 0 ]; then
-  HSROOT="$(cfg bank.path)"
+  HSROOT="${HYPERSHIFT_ROOT:-}"
+fi
+# A leftover [bank].path is no longer a server setting. Keep it working
+# for grader source verification and say where the setting moved.
+if [ -z "$HSROOT" ] && [ "$HSROOT_SET" -eq 0 ]; then
+  LEGACY="$(cfg bank.path)"
+  if [ -n "$LEGACY" ]; then
+    echo "warning: quest.toml [bank].path is no longer a server setting;" \
+      "using it for grader source verification only." \
+      "Set HYPERSHIFT_ROOT or pass --hs-root." >&2
+    HSROOT="$LEGACY"
+  fi
 fi
 if [ -n "$HSROOT" ]; then
   [ -d "$HSROOT" ] || { echo "hs-root $HSROOT is not a directory" >&2; exit 2; }

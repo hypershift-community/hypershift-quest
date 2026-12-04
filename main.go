@@ -6,6 +6,7 @@
 //
 //	go run .                       # embedded bank, defaults
 //	go run . -config quest.toml    # configuration file
+//	go run . -bank bank/           # load the YAML files live instead
 //	go run . -addr :8080           # flag overrides config
 //
 // See quest.toml.example for all configuration options.
@@ -35,15 +36,6 @@ var appHTML []byte
 // default; the file itself is optional.
 type Config struct {
 	Addr string `toml:"addr"`
-	Bank struct {
-		// Path points at a local HyperShift (hs-main) checkout. The
-		// question bank is then loaded live from
-		// skills/hypershift-quiz/questions/*.yaml, so the server always
-		// quizzes whatever branch is checked out there. Accepts either
-		// the repository root or the questions directory itself.
-		// Empty means: use the bank embedded in this binary.
-		Path string `toml:"path"`
-	} `toml:"bank"`
 	Game struct {
 		Rounds             int            `toml:"rounds"`               // questions per game; 0 = all
 		SecondsPerQuestion int            `toml:"seconds_per_question"` // mcq timer (legacy fallback)
@@ -71,8 +63,16 @@ func loadConfig(path string) (Config, error) {
 			return c, nil
 		}
 	}
-	if _, err := toml.DecodeFile(path, &c); err != nil {
+	md, err := toml.DecodeFile(path, &c)
+	if err != nil {
 		return c, fmt.Errorf("config %s: %w", path, err)
+	}
+	// Surface keys this binary no longer understands, notably a stale
+	// [bank] path left over from when the bank could load from a
+	// HyperShift checkout. Silently ignoring it would hide the switch to
+	// the embedded bank.
+	for _, key := range md.Undecoded() {
+		log.Printf("config %s: ignoring unknown key %s", path, key)
 	}
 	if c.Game.SecondsPerQuestion <= 0 {
 		c.Game.SecondsPerQuestion = 30
@@ -86,6 +86,7 @@ func loadConfig(path string) (Config, error) {
 func main() {
 	configPath := flag.String("config", "", "path to quest.toml (default: ./quest.toml if present)")
 	addr := flag.String("addr", "", "listen address, overrides config")
+	bankDir := flag.String("bank", "", "load question YAML files from this directory instead of the embedded bank (e.g. bank/)")
 	flag.Parse()
 
 	cfg, err := loadConfig(*configPath)
@@ -96,7 +97,7 @@ func main() {
 		cfg.Addr = *addr
 	}
 
-	questions, board, source, err := LoadBank(cfg.Bank.Path)
+	questions, board, source, err := LoadBank(*bankDir)
 	if err != nil {
 		log.Fatal(err)
 	}
