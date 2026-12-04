@@ -25,7 +25,7 @@ details behind this guide.
 | `web/app.html` | The entire UI — one page, role picked by path (`/`, `/host`, `/board`) |
 | `bank/` | Canonical question YAML + `board.yaml`; `local.yaml` holds community cards |
 | `skills/quest-gamemaster/` | Grading rules for open-format rounds — implemented by `scripts/game-master.py`, usable manually |
-| `scripts/` | `lint-bank.py`, `smoke.sh`, `gm` (server client), `game-master.py` (grading orchestrator), `gm-e2e.py` (orchestrator e2e), `ui-smoke.py` (browser smoke), `claude-gamemaster.sh` (launcher), `solo.sh` (single-player launcher) |
+| `scripts/` | `lint-bank.py`, `smoke.sh`, `gm` (server client), `game-master.py` (grading orchestrator), `gm-e2e.py` (orchestrator e2e), `ui-smoke.py` (browser smoke), `graders.py` (grader backends: claude, pi, command), `claude-gamemaster.sh` (launcher), `solo.sh` (single-player launcher) |
 
 Deliberate constraints: Go stdlib plus only `BurntSushi/toml` and
 `gopkg.in/yaml.v3`; the web UI is a single vanilla-JS file; no database —
@@ -63,15 +63,23 @@ lobby → question → ┬→ reveal → (host: next) → question … → finis
 - **The launcher** (`scripts/claude-gamemaster.sh --code … --host-key …`)
   is an external orchestrator (`scripts/game-master.py`). It polls the
   room through `scripts/gm`; for every submitted answer it runs a fresh
-  headless Claude session that receives the question, the rubric and
+  headless grader session (Claude Code by default; `scripts/graders.py`
+  also provides `pi` and a generic `command` backend, picked with
+  `--grader`/`--model`/`--effort` or `[grader]` in `quest.toml`) that
+  receives the question, the rubric and
   **only that one answer**. No grader ever sees another player's answer,
   and no model ever talks to the game server — the orchestrator posts
   every grade. Each grader returns per-rubric-item coverage with a
   quoted snippet; the orchestrator verifies the snippet against the
   answer and computes `base`/`half`/`0` itself, so independent sessions
-  cannot drift across band boundaries. Graders have no tools, or Read
-  access to the configured HyperShift checkout only; shell, writes, web,
-  MCP servers and agents are denied outright. `--once` grades a single
+  cannot drift across band boundaries. Claude graders have no tools, or
+  Read access to the configured HyperShift checkout only; shell, writes,
+  web, MCP servers and agents are denied outright. pi graders get no
+  tools at all (pi cannot confine reads to a directory). A `command`
+  grader sandboxes itself; the orchestrator still isolates each answer,
+  scrubs `GM_*` from its environment and verifies its evidence. A new
+  backend belongs in `scripts/graders.py` with a `gm-e2e` scenario that
+  asserts its isolation flags. `--once` grades a single
   round and leaves the room at the reveal. In both modes the orchestrator
   **never advances**: it completes the round, leaves the reveal up, and
   the host advances from the host console. A player removed while a
@@ -287,7 +295,7 @@ Ordered by leverage; each is a self-contained improvement:
 4. **Reveal pacing / lobby settings** — per-room time limit, rounds.
 5. **Manual grading console** — the grading API already supports it; a
    host-side UI with `must_cover` checkboxes would let a human grade when
-   no Claude session is available.
+   no grader CLI is available.
 
 When making changes, prefer extending the wire structs and the state machine
 over parallel mechanisms, and keep the public state free of answer data.

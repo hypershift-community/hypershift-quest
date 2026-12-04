@@ -28,8 +28,9 @@ Then, on the company network:
   link) — the shared 24-tile board with every player's token and the live
   leaderboard.
 - **Solo:** run `scripts/solo.sh` — it starts the server if needed,
-  creates a one-player room, opens it in the browser and runs the Claude
-  game master to grade the open-format rounds.
+  creates a one-player room, opens it in the browser and runs the game
+  master (Claude Code by default, or [another grader
+  CLI](#choosing-the-grader)) to grade the open-format rounds.
 
 The examples use the default port `8080`. To use another, set `addr` in
 `quest.toml` (or pass `-addr :9000`) and substitute that port in the URLs.
@@ -122,7 +123,9 @@ plus `python3` and `curl` (used by the launcher and `scripts/gm`).
 In the default mode the orchestrator grades rubric rounds until the game
 ends. `--once` grades a single round, leaves the room at the reveal, and
 exits. Optional tuning: `GM_GRADING_CONCURRENCY` (default 4),
-`GM_GRADE_TIMEOUT` (180 seconds), `GM_POLL_SECONDS` (3), and `GM_MODEL`.
+`GM_GRADE_TIMEOUT` (180 seconds) and `GM_POLL_SECONDS` (3). The grader
+CLI, model and effort are chosen as described in
+[Choosing the grader](#choosing-the-grader).
 After every round — multiple-choice or rubric — the reveal stays on
 screen. The **host advances** from the host console when everyone has
 read it, and the orchestrator picks up the next grading phase after that.
@@ -145,7 +148,52 @@ across boundaries.
 Graders have no tools at all, or read-only access to the configured
 HyperShift checkout to verify a cited source. They cannot write, run
 shell commands, fetch the web, load MCP servers or spawn agents — each of
-these restrictions is enforced and tested.
+these restrictions is enforced and tested for the built-in backends.
+
+### Choosing the grader
+
+Claude Code is the default grader. Any other model can grade instead,
+through one of three backends:
+
+| Backend | CLI | Sandbox | Source access |
+|---------|-----|---------|---------------|
+| `claude` (default) | `claude -p` | tools denied; MCP disabled | Read, confined to `--hs-root` |
+| `pi` | [`pi -p`](https://github.com/earendil-works/pi), any model it can reach | no tools, extensions, skills, MCP, context files or session | none — pi cannot confine reads to one directory |
+| `command` | any CLI you configure | **the command's responsibility** | none |
+
+Pick one with the launcher flags — the same on `scripts/solo.sh` and
+`scripts/claude-gamemaster.sh`:
+
+```bash
+scripts/solo.sh --grader pi --model provider/model-id --effort high
+scripts/claude-gamemaster.sh --code ABCD --host-key host-xxxx --effort high
+```
+
+or in the `[grader]` table of `quest.toml`, or with the `GM_GRADER`,
+`GM_MODEL`, `GM_EFFORT` and `GM_GRADER_COMMAND` environment variables.
+Flags win over the environment, which wins over the config. The effort
+is the CLI's thinking level (`claude --effort`: low…max; `pi --thinking`:
+off…max); a weak setting grades noticeably worse on some models. The
+launchers validate the backend, the effort and that the CLI is installed
+before a game starts.
+
+The `command` backend wires in any other CLI. The orchestrator writes the
+prompt to the command's stdin — or substitutes it for an argument that is
+exactly `{prompt}` — and exports the model and effort as
+`QUEST_GRADER_MODEL` and `QUEST_GRADER_EFFORT`. stdout must contain the
+grader's JSON verdict (surrounding prose or a code fence is tolerated); a
+non-zero exit is a failed grade and is retried once.
+
+```toml
+[grader]
+backend = "command"
+command = ["my-grader", "--no-tools", "{prompt}"]
+```
+
+Per-answer isolation, the scrubbed environment (no host key), evidence
+verification and the score arithmetic are the same for every backend.
+What a custom command cannot inherit is the tool sandbox: configure it so
+the model cannot run shell commands, write files or fetch the web.
 
 `make gm-e2e` exercises the orchestrator with a deterministic fake grader
 (isolation, permissions, proportional awards, adversarial prompts,
@@ -179,8 +227,10 @@ desktop is available), and runs the same external game master against
 that room. The page asks for a name and starts the run when you click
 Start, so the first question's timer never runs while the page is
 loading. Multiple-choice rounds grade themselves; open-format rounds are
-graded by Claude, so the `claude` CLI must be authenticated, exactly as
-for a multiplayer night.
+graded by the configured grader — the `claude` CLI by default, so it must
+be authenticated, exactly as for a multiplayer night. `--grader`,
+`--model` and `--effort` pick another one (see
+[Choosing the grader](#choosing-the-grader)).
 
 A solo run uses the normal deck, timers, scoring and 24-tile board. After
 each reveal, **Continue** takes the place of the host's Next button. The

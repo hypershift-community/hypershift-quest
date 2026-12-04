@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """End-to-end tests for the HyperShift Quest game-master orchestrator.
 
-The default run uses a deterministic fake `claude` binary, so it needs no
-model access, no network beyond localhost, and no authentication. It
-covers:
+The default run uses a deterministic fake grader, installed as `claude`,
+`pi` and a generic command, so it needs no model access, no network
+beyond localhost, and no authentication. It covers:
 
   * one answer per grader (isolation) and prompt framing (nonce, untrusted)
   * grader environment (no host key/server address) and permission flags
@@ -15,6 +15,10 @@ covers:
   * a player removed while the grading queue is in flight: their grade is
     treated as moot and the rest of the round still completes
   * adversarial prompt injection content staying inside its own grader
+  * grader backends: claude model/effort flags, pi isolation flags and
+    thinking level, the generic command backend (stdin and "{prompt}"
+    argument, QUEST_GRADER_* variables, settings from [grader] in the
+    config) and rejection of invalid settings before any grading
 
 Set RUN_REAL_CLAUDE=1 to run a smaller real-model suite (happy path and
 prompt injection) instead. That mode needs an authenticated `claude` CLI
@@ -82,30 +86,50 @@ BANK_YAML = """\
     E2E only.
 """
 
+# One fake grader, installed under three names. As `claude` it takes the
+# prompt from `-p PROMPT` and answers with Claude Code's JSON envelope; as
+# `pi` or `fake-grader` it reads the prompt from stdin (or from the
+# argument after `--prompt`) and prints the bare verdict wrapped in prose
+# and a code fence, which the orchestrator must tolerate.
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, re, sys, time
 
 args = sys.argv[1:]
-prompt = args[args.index("-p") + 1] if "-p" in args else ""
+name = os.path.basename(sys.argv[0])
+stdin = "" if sys.stdin.isatty() else sys.stdin.read()
+if name == "claude":
+    prompt = args[args.index("-p") + 1] if "-p" in args else ""
+elif "--prompt" in args:
+    prompt = args[args.index("--prompt") + 1]
+else:
+    prompt = stdin
 
 log = os.environ.get("FAKE_CLAUDE_LOG")
 if log:
     with open(log, "a") as fh:
         fh.write(json.dumps({
+            "name": name,
             "prompt": prompt,
+            "stdin": stdin,
             "argv": args,
             "gm_hostid": os.environ.get("GM_HOSTID"),
             "gm_server": os.environ.get("GM_SERVER"),
+            "grader_model": os.environ.get("QUEST_GRADER_MODEL"),
+            "grader_effort": os.environ.get("QUEST_GRADER_EFFORT"),
         }) + "\n")
 
 def envelope(covered, mistakes, feedback):
+    verdict = json.dumps({
+        "covered": covered,
+        "mistakes": mistakes,
+        "feedback": feedback,
+    })
+    if name != "claude":
+        print("Here is the verdict:\n```json\n" + verdict + "\n```")
+        return
     print(json.dumps({
         "type": "result", "subtype": "success", "is_error": False,
-        "result": json.dumps({
-            "covered": covered,
-            "mistakes": mistakes,
-            "feedback": feedback,
-        }),
+        "result": verdict,
     }))
 
 answer_match = re.search(r"ANSWER-BEGIN-([0-9a-f]+)\n(.*?)\nANSWER-END-\1",
@@ -219,10 +243,12 @@ def install_fake():
     global FAKE_BIN
     bin_dir = os.path.join(WORK, "bin")
     os.makedirs(bin_dir)
+    for name in ("claude", "pi", "fake-grader"):
+        path = os.path.join(bin_dir, name)
+        with open(path, "w") as fh:
+            fh.write(FAKE_CLAUDE)
+        os.chmod(path, 0o755)
     FAKE_BIN = os.path.join(bin_dir, "claude")
-    with open(FAKE_BIN, "w") as fh:
-        fh.write(FAKE_CLAUDE)
-    os.chmod(FAKE_BIN, 0o755)
     return FAKE_BIN
 
 
@@ -276,7 +302,16 @@ def grading_queue(code, key):
     return call("/api/rooms/%s/grading?hostId=%s" % (code, key))
 
 
-def gm_invocation(code, key, once, hs_root, log_name, extra_env=None):
+# Grader settings from the developer's shell or quest.toml must not leak
+# into the fake-grader suite: every run starts from the defaults (claude)
+# unless a scenario sets them. RUN_REAL_CLAUDE=1 keeps GM_MODEL and
+# GM_EFFORT, so a real run can pick a cheaper model.
+GRADER_ENV_KEYS = ("GM_GRADER", "GM_MODEL", "GM_EFFORT", "GM_GRADER_COMMAND",
+                   "GM_CONFIG")
+
+
+def gm_invocation(code, key, once, hs_root, log_name, extra_env=None,
+                  extra_args=None):
     log_path = os.path.join(WORK, "prompts-%s.jsonl" % log_name)
     if os.path.exists(log_path):
         os.remove(log_path)
@@ -284,7 +319,11 @@ def gm_invocation(code, key, once, hs_root, log_name, extra_env=None):
             "--hs-root", hs_root]
     if once:
         args.append("--once")
-    env = os.environ.copy()
+    args += extra_args or []
+    keep = ("GM_MODEL", "GM_EFFORT") if REAL else ()
+    env = {k: v for k, v in os.environ.items()
+           if k not in GRADER_ENV_KEYS or k in keep}
+    env["GM_CONFIG"] = os.path.join(WORK, "no-grader.toml")
     if not REAL:
         env["PATH"] = os.path.dirname(FAKE_BIN) + os.pathsep + env.get("PATH", "")
         env["FAKE_CLAUDE_LOG"] = log_path
@@ -295,9 +334,10 @@ def gm_invocation(code, key, once, hs_root, log_name, extra_env=None):
     return args, env, log_path
 
 
-def run_gm(code, key, once, hs_root, log_name, extra_env=None):
+def run_gm(code, key, once, hs_root, log_name, extra_env=None,
+           extra_args=None):
     args, env, log_path = gm_invocation(
-        code, key, once, hs_root, log_name, extra_env)
+        code, key, once, hs_root, log_name, extra_env, extra_args)
     proc = subprocess.run(args, cwd=REPO, env=env, capture_output=True,
                           text=True, timeout=180)
     return proc, log_path
@@ -324,10 +364,22 @@ def reveal_by_name(st):
     return {r["name"]: r for r in st["reveal"]["results"]}
 
 
-def check_grader_record(record, expect_hs=None):
-    prompt, argv = record["prompt"], record["argv"]
+def check_prompt(record):
+    """Backend-independent checks; returns the answer block."""
+    prompt = record["prompt"]
     assert not record["gm_hostid"], "host key leaked into grader env"
     assert not record["gm_server"], "server address leaked into grader env"
+    assert "untrusted data" in prompt.lower()
+    assert "RUBRIC-BEGIN" in prompt and "ANSWER-BEGIN-" in prompt
+    block = re.search(
+        r"ANSWER-BEGIN-([0-9a-f]+)\n(.*?)\nANSWER-END-\1", prompt, re.S)
+    assert block, "answer block markers are missing or mismatched"
+    return block.group(2)
+
+
+def check_grader_record(record, expect_hs=None):
+    prompt, argv = record["prompt"], record["argv"]
+    assert record["name"] == "claude", record["name"]
     assert "--strict-mcp-config" in argv
     assert "--output-format" in argv
     assert argv[argv.index("--output-format") + 1] == "json"
@@ -345,12 +397,7 @@ def check_grader_record(record, expect_hs=None):
         assert expect_hs.lstrip("/") in allowed, allowed
         assert argv[argv.index("--add-dir") + 1] == expect_hs
         assert SOURCE in prompt
-    assert "untrusted data" in prompt.lower()
-    assert "RUBRIC-BEGIN" in prompt and "ANSWER-BEGIN-" in prompt
-    block = re.search(
-        r"ANSWER-BEGIN-([0-9a-f]+)\n(.*?)\nANSWER-END-\1", prompt, re.S)
-    assert block, "answer block markers are missing or mismatched"
-    return block.group(2)
+    return check_prompt(record)
 
 
 # --------------------------------------------------------------------------
@@ -598,6 +645,149 @@ def scenario_injection_isolation():
     assert "BOB-ONLY" not in blocks["alice"]
 
 
+def scenario_claude_model_effort():
+    code, key, pids = new_room(["Alice"])
+    answer(code, pids["Alice"], GOOD)
+    proc, log = run_gm(code, key, True, "", "claude-effort",
+                       extra_args=["--model", "sonnet", "--effort", "high"])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "grader: claude, model sonnet, effort high" in proc.stdout, \
+        proc.stdout
+    assert reveal_by_name(state(code))["Alice"]["correct"]
+    records = read_records(log)
+    assert len(records) == 1
+    argv = records[0]["argv"]
+    check_grader_record(records[0])
+    assert argv[argv.index("--model") + 1] == "sonnet", argv
+    assert argv[argv.index("--effort") + 1] == "high", argv
+
+
+def scenario_pi_backend():
+    code, key, pids = new_room(["Alice", "Bob"])
+    answer(code, pids["Alice"], GOOD + " ALICE-ONLY")
+    answer(code, pids["Bob"], MISTAKE + " BOB-ONLY")
+    half = grading_queue(code, key)["question"]["half"]
+    # A checkout is configured, but pi cannot confine reads to it: the
+    # graders must still get no tools and be told to use the rubric only.
+    proc, log = run_gm(code, key, True, HS, "pi",
+                       extra_args=["--grader", "pi", "--model",
+                                   "provider/some-model", "--effort", "high"])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "cannot confine reads" in proc.stdout, proc.stdout
+    by = reveal_by_name(state(code))
+    assert by["Alice"]["correct"], by["Alice"]
+    assert by["Bob"]["gained"] == half, by["Bob"]
+    assert CORRECTION_TEXT in by["Bob"]["feedback"], by["Bob"]
+    records = read_records(log)
+    assert len(records) == 2
+    for record in records:
+        argv = record["argv"]
+        assert record["name"] == "pi", record["name"]
+        block = check_prompt(record)
+        assert ("ALICE-ONLY" in block) != ("BOB-ONLY" in block)
+        assert record["prompt"] == record["stdin"], "prompt not on stdin"
+        assert record["prompt"] not in argv, "prompt leaked into argv"
+        for flag in ("-p", "--no-session", "--no-tools", "--no-extensions",
+                     "--no-skills", "--no-prompt-templates",
+                     "--no-context-files", "--no-mcp", "--no-approve"):
+            assert flag in argv, "%s missing: %r" % (flag, argv)
+        assert "--tools" not in argv, argv
+        assert argv[argv.index("--model") + 1] == "provider/some-model"
+        assert argv[argv.index("--thinking") + 1] == "high", argv
+        assert "No HyperShift checkout is available" in record["prompt"]
+        assert HS not in record["prompt"], "checkout offered to pi grader"
+
+
+def scenario_command_backend():
+    code, key, pids = new_room(["Alice"])
+    answer(code, pids["Alice"], GOOD)
+    # Settings come from [grader] in the config file.
+    cfg = os.path.join(WORK, "grader-command.toml")
+    with open(cfg, "w") as fh:
+        fh.write('[grader]\nbackend = "command"\nmodel = "m-1"\n'
+                 'effort = "deep"\ncommand = [%s, "--no-tools"]\n'
+                 % json.dumps(os.path.join(os.path.dirname(FAKE_BIN),
+                                           "fake-grader")))
+    proc, log = run_gm(code, key, True, HS, "command",
+                       extra_args=["--config", cfg])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "responsible for denying its tools" in proc.stdout, proc.stdout
+    assert reveal_by_name(state(code))["Alice"]["correct"]
+    records = read_records(log)
+    assert len(records) == 1
+    record = records[0]
+    check_prompt(record)
+    assert record["name"] == "fake-grader", record["name"]
+    assert record["argv"] == ["--no-tools"], record["argv"]
+    assert record["prompt"] == record["stdin"], "prompt not on stdin"
+    assert record["grader_model"] == "m-1", record
+    assert record["grader_effort"] == "deep", record
+    assert HS not in record["prompt"], "checkout offered to command grader"
+
+
+def scenario_command_prompt_arg():
+    code, key, pids = new_room(["Alice"])
+    answer(code, pids["Alice"], QUARTER)
+    env = {"GM_GRADER": "command",
+           "GM_GRADER_COMMAND": "fake-grader --prompt {prompt}"}
+    proc, log = run_gm(code, key, True, "", "command-arg", env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    by = reveal_by_name(state(code))
+    assert by["Alice"]["gained"] > 0 and not by["Alice"]["correct"], by
+    records = read_records(log)
+    assert len(records) == 1
+    record = records[0]
+    check_prompt(record)
+    assert record["stdin"] == "", "prompt sent on stdin and in argv"
+    assert record["argv"][0] == "--prompt"
+    assert record["argv"][1] == record["prompt"]
+    assert record["grader_model"] is None and record["grader_effort"] is None
+
+
+def scenario_invalid_grader():
+    code, key, pids = new_room(["Alice"])
+    answer(code, pids["Alice"], GOOD)
+    bad_cfg = os.path.join(WORK, "grader-bad.toml")
+    with open(bad_cfg, "w") as fh:
+        fh.write('[grader]\ncommand = "not-an-array"\n')
+    cases = [
+        ({"GM_GRADER": "nope"}, [], "unknown grader backend 'nope'"),
+        ({}, ["--grader", "pi", "--effort", "extreme"],
+         "effort 'extreme' is not valid for the 'pi' backend"),
+        ({}, ["--effort", "minimal"],
+         "effort 'minimal' is not valid for the 'claude' backend"),
+        ({"GM_GRADER": "command"}, [], "needs a command"),
+        ({"GM_GRADER": "command", "GM_GRADER_COMMAND": "no-such-grader-cli"},
+         [], "'no-such-grader-cli' was not found"),
+        ({"GM_GRADER_COMMAND": "fake-grader"}, [],
+         "only used by the 'command' backend"),
+        ({}, ["--config", bad_cfg], "must be an array of strings"),
+    ]
+    for env, args, message in cases:
+        proc, log = run_gm(code, key, True, "", "invalid", env, args)
+        assert proc.returncode == 2, (env, args, proc.stdout, proc.stderr)
+        assert message in proc.stderr, (message, proc.stderr)
+        assert not read_records(log), "a grader ran with invalid settings"
+    assert state(code)["phase"] == "grading", "invalid settings graded"
+
+    # The launchers' preflight: --check validates without a room.
+    check_env = {k: v for k, v in os.environ.items()
+                 if k not in GRADER_ENV_KEYS}
+    check_env["PATH"] = os.path.dirname(FAKE_BIN) + os.pathsep + \
+        check_env.get("PATH", "")
+    check_env.update(GM_CONFIG=os.path.join(WORK, "no-grader.toml"),
+                     GM_GRADER="pi", GM_EFFORT="high")
+    script = os.path.join(REPO, "scripts", "game-master.py")
+    ok = subprocess.run([sys.executable, script, "--check"], env=check_env,
+                        capture_output=True, text=True, timeout=30)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert "grader: pi, effort high" in ok.stdout, ok.stdout
+    check_env["GM_EFFORT"] = "extreme"
+    bad = subprocess.run([sys.executable, script, "--check"], env=check_env,
+                         capture_output=True, text=True, timeout=30)
+    assert bad.returncode == 2 and "not valid" in bad.stderr, bad.stderr
+
+
 # --------------------------------------------------------------------------
 # scenarios (real Claude; opt-in)
 
@@ -660,6 +850,12 @@ def main():
                 ("grader timeout", scenario_timeout),
                 ("source permissions", scenario_hs_permissions),
                 ("injection isolation", scenario_injection_isolation),
+                ("claude model and effort", scenario_claude_model_effort),
+                ("pi backend", scenario_pi_backend),
+                ("command backend (config, stdin)", scenario_command_backend),
+                ("command backend ({prompt} argument)",
+                 scenario_command_prompt_arg),
+                ("invalid grader settings", scenario_invalid_grader),
             ]
         for name, fn in scenarios:
             print("  - %s ..." % name, flush=True)

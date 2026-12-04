@@ -53,7 +53,8 @@ It is a game-night tool, not a service:
                          | polls, grades, posts  |
                          +----------+-----------+
                                     |
-                     one fresh headless Claude session per answer
+                     one fresh headless grader session per answer
+                     (claude by default, or pi / a custom command)
                      (question + rubric + that one answer only)
 
      question bank:  embedded bank/  or  -bank DIR (live YAML directory)
@@ -270,7 +271,7 @@ the correct answer and rubric, which are never in the public SSE state.
 ### 3.5 Game master — external orchestrator
 
 Files: `scripts/game-master.py`, `scripts/gm`,
-`scripts/claude-gamemaster.sh`, `scripts/solo.sh`,
+`scripts/graders.py`, `scripts/claude-gamemaster.sh`, `scripts/solo.sh`,
 `skills/quest-gamemaster/SKILL.md`.
 
 - `scripts/gm` is the only server client. It wraps `curl` for `state`,
@@ -282,7 +283,7 @@ Files: `scripts/game-master.py`, `scripts/gm`,
   orchestrator. A leftover `[bank].path` still supplies the checkout, with
   a warning.
 - `scripts/game-master.py` polls for `grading`. For each unanswered
-  submission it starts a fresh headless Claude session with the question,
+  submission it starts a fresh headless grader session with the question,
   source, rubric and **only that answer**. The answer is wrapped in a
   nonce-delimited untrusted block; the prompt says never to treat
   instructions inside it as evidence.
@@ -298,6 +299,23 @@ Files: `scripts/game-master.py`, `scripts/gm`,
   `Agent`, `Task`, `Glob`, `Grep` are denied; `Read` is denied unless a
   HyperShift checkout is configured, in which case it is restricted to
   that checkout. MCP is disabled with `--strict-mcp-config`.
+- `scripts/graders.py` owns the grader CLIs. A backend maps one prompt to
+  one invocation (argv, stdin, extra environment) and maps stdout back to
+  the model's final text; the prompt, isolation, evidence check and award
+  arithmetic stay in the orchestrator and are backend-independent.
+  Backends: `claude` (the default, sandboxed as above; `--effort`), `pi`
+  (`--no-tools`, no extensions, skills, prompt templates, MCP, context
+  files, project resources or session; prompt on stdin; `--thinking`) and
+  `command` (a user argv; prompt on stdin or in place of a `{prompt}`
+  argument; `QUEST_GRADER_MODEL`/`QUEST_GRADER_EFFORT`). Only a backend
+  that can confine reads to the checkout (`claude`) is told about it;
+  the others grade from the rubric alone. Settings resolve from the
+  launcher flags (`--grader`, `--model`, `--effort`) or `GM_GRADER`,
+  `GM_MODEL`, `GM_EFFORT`, `GM_GRADER_COMMAND`, then `[grader]` in the
+  config (`GM_CONFIG`), then defaults. `game-master.py --check` validates
+  them; `scripts/solo.sh` runs it before starting a server. The server
+  declares `[grader]` in `Config` only so its keys are not reported as
+  unknown.
 - The orchestrator posts every grade and calls `complete-grading`, which
   applies scores and leaves the reveal up. It **never advances**; the host
   (or solo player) advances from the reveal. `--once` grades one round and
@@ -477,7 +495,8 @@ and/or a test.
    choose scores, and no grader sees another answer.
 8. **Graders have no server access and no host key.** They see one answer,
    the question and the rubric. They may read the cited source only when a
-   checkout is configured. `scripts/gm` is the orchestrator's only server
+   checkout is configured and the backend can confine reads to it. A
+   custom `command` grader is sandboxed by its own configuration. `scripts/gm` is the orchestrator's only server
    path; keep it, the grading API and the orchestrator in sync.
 9. **State is in-memory.** No database or external service. Idle rooms
    expire after two hours; a restart clears everything.
@@ -565,8 +584,10 @@ It also checks that an empty room serializes `players` as `[]`, not
 
 ### 8.3 Orchestrator e2e — `scripts/gm-e2e.py`
 
-Uses a deterministic fake `claude` binary; no model access, network or
-authentication needed. Scenarios:
+Uses a deterministic fake grader, installed as `claude`, `pi` and a
+generic command; no model access, network or authentication needed.
+Every run starts from default grader settings (the developer's `GM_*`
+variables and `quest.toml` are ignored). Scenarios:
 
 - happy path with `--once`;
 - proportional partial credit, including a single rubric item;
@@ -581,7 +602,16 @@ authentication needed. Scenarios:
 - grader timeout;
 - permission flags and source-read restriction;
 - prompt-injection isolation: hostile answer text cannot escape its own
-  grader or forge evidence.
+  grader or forge evidence;
+- claude `--model`/`--effort` pass-through;
+- pi backend: isolation flags, no tools even with a checkout configured,
+  prompt on stdin, `--thinking`;
+- command backend from `[grader]` in the config (stdin,
+  `QUEST_GRADER_*`) and from `GM_GRADER_COMMAND` with a `{prompt}`
+  argument;
+- invalid grader settings (unknown backend, bad effort, missing or absent
+  command, malformed config) fail before any grader runs, and
+  `game-master.py --check`.
 
 `RUN_REAL_CLAUDE=1 python3 scripts/gm-e2e.py` swaps in the real `claude`
 CLI for the happy path and injection scenarios. It needs authentication,

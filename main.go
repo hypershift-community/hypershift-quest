@@ -43,6 +43,15 @@ type Config struct {
 		IntroSeconds       int            `toml:"intro_seconds"`        // format intro before the timer; 0 = off
 		Formats            []string       `toml:"formats"`              // deck filter, e.g. ["mcq"]; empty = all
 	} `toml:"game"`
+	// Grader configures the game-master launchers (scripts/graders.py),
+	// not the server. It is declared so that its keys are not reported as
+	// unknown when the launchers and the server share one quest.toml.
+	Grader struct {
+		Backend string   `toml:"backend"` // claude (default), pi or command
+		Model   string   `toml:"model"`
+		Effort  string   `toml:"effort"`
+		Command []string `toml:"command"` // argv for the command backend
+	} `toml:"grader"`
 }
 
 func defaultConfig() Config {

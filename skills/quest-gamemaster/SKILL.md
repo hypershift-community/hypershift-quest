@@ -24,7 +24,8 @@ once.
 `scripts/claude-gamemaster.sh --code ABCD --host-key host-xxxx` runs the
 external orchestrator (`scripts/game-master.py`); you do not need to drive
 this skill yourself. The orchestrator polls with `scripts/gm` and, for
-each submission, runs a fresh headless Claude session containing the
+each submission, runs a fresh headless grader session (Claude Code by
+default; see `scripts/graders.py` for `pi` and custom commands) containing the
 question, the rubric and only that one answer. The grader is asked for
 per-item coverage with a quoted snippet, not a score: the orchestrator
 verifies the quotes and computes the award mechanically. No grader sees

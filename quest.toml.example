@@ -39,3 +39,26 @@ formats = []
 # explain = 120
 # code = 180
 # scenario = 150
+
+# Grader for open-format rounds, used by scripts/claude-gamemaster.sh and
+# scripts/solo.sh (the server ignores this table). Every key is optional;
+# the launchers' --grader, --model and --effort flags and the GM_GRADER,
+# GM_MODEL, GM_EFFORT and GM_GRADER_COMMAND environment variables win
+# over these values.
+[grader]
+# "claude" (default): Claude Code. Tools are denied; Read is confined to
+#   the HyperShift checkout given with --hs-root.
+# "pi": pi with any model it can reach. No tools, extensions, skills, MCP
+#   or context files; graders never read the checkout.
+# "command": any other CLI, set in `command` below.
+# backend = "claude"
+# Model name, as the backend's CLI spells it (claude --model, pi --model).
+# model = ""
+# Effort / thinking level. claude: low, medium, high, xhigh, max.
+# pi: off, minimal, low, medium, high, xhigh, max. Checked at startup.
+# effort = ""
+# argv for backend = "command". The prompt is written to stdin, or
+# replaces an argument that is exactly "{prompt}". model and effort are
+# exported as QUEST_GRADER_MODEL and QUEST_GRADER_EFFORT. stdout must
+# contain the JSON verdict. The command must deny its own tools.
+# command = ["my-grader", "--no-tools"]
