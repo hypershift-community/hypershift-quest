@@ -51,7 +51,7 @@ do.
 | Id | Status | Flaw | Evidence | Suggested fix |
 |---|---|---|---|---|
 | F1 | done | **mcq answers are guessable by length.** "Pick the longest option" wins ~85% of mcq rounds without knowing anything. | Bank snapshot; display shuffle (`game.go` `beginRoundLocked`) does not address it. | Rewrite distractors to comparable length/specificity upstream; add a lint warning when the correct option is the longest by a wide margin. |
-| F2 | open | **The reveal never shows the model answer.** Open-round players learn "you missed 2 items" but not which items. | `revealInfo` carries `why` and `source`, no rubric. | Include `must_cover` in the reveal (the round is closed, so this does not weaken invariant 1). |
+| F2 | done | **The reveal never shows the model answer.** Open-round players learn "you missed 2 items" but not which items. | `revealInfo` carries `why` and `source`, no rubric. | Include `must_cover` in the reveal (the round is closed, so this does not weaken invariant 1). |
 | F3 | open | **Keyword stuffing is optimal.** Without common mistakes there is effectively no penalty for wrong claims; listing every term maximizes coverage. | 70/72 open cards have no `common_mistakes`. | Author common mistakes for every open card; consider a grader output for "contains an incorrect claim" that caps like a common mistake. |
 | F4 | open | **No learning loop across games.** No per-topic weakness, no "everyone missed this card", no individual progress. | In-memory only by design (invariant 9). | Opt-in append-only results log (see C6, R11). |
 | F5 | open | **Players cannot flag a bad card.** "A wrong question is a bug" but the people who find the bugs have no channel. | No such endpoint/UI. | "Flag this card" at reveal → host-side file (R12). |
@@ -223,7 +223,7 @@ mapped where they fit.
 | Id | Status | Item | Addresses |
 |---|---|---|---|
 | R1 | done | Rewrite length-tell mcq distractors; add a lint warning. Done here on 2026-12-04 (36 cards; correct option now longest in 13/47). | F1 |
-| R2 | open | Show `must_cover` at the reveal. | F2 |
+| R2 | done | Show `must_cover` at the reveal. | F2 |
 | R3 | open | Private feedback; aggregate on shared screens. | F15, C7 |
 | R4 | open | Fix ties, duplicate names, UTF-8 truncation, `gained` clamp, `crypto/rand`; add host "remove player". | F12, F16, F18, F19, F21, F22 |
 | R5 | agreed | Per-player answer timestamps for the mcq speed bonus. | F11 |
@@ -285,4 +285,5 @@ mapped where they fit.
 | 2026-12-04 | C10 | Tile lists for all three boards signed off as drafted in `design/boards.py`. | The party-board design is complete. |
 | 2026-12-04 | F1, R1 | Fixed the length giveaway in this repo's bank ahead of the party session. Lint now warns on length tells. | The `hs-quest` branch is superseded by this repo and will be deleted. |
 | 2026-12-04 | — | This repo is the canonical home of the bank: `bank/` is edited directly, and `scripts/sync-bank.sh`/`make sync-bank` plus the `[bank].path` config are removed. A `-bank DIR` server flag replaces `path` for live editing and the tests. Source citations still point at `openshift/hypershift`. | Closes #1. |
+| 2026-12-04 | F2, R2 | The open-round reveal publishes the teaching rubric: `mustCover` and each common mistake as a `mistake → correction` pair, rendered on player, solo, host and board. It stays out of public state until the round closes. | Closes #2. |
 | 2026-12-03 | C3, R8 | Teams deferred to a later version; they are the answer for large groups. First version targets up to ~12 players. | |

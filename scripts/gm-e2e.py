@@ -365,6 +365,8 @@ def scenario_happy_once():
     assert st["phase"] == "grading", st["phase"]
     blob = json.dumps(st)
     assert alice not in blob and bob not in blob, "answer leaked into state"
+    assert '"mustCover"' not in blob and '"mistakes"' not in blob \
+        and '"rubric"' not in blob, "rubric leaked into grading state"
     queue = grading_queue(code, key)
     base, half = queue["question"]["base"], queue["question"]["half"]
 
@@ -372,6 +374,11 @@ def scenario_happy_once():
     assert proc.returncode == 0, proc.stdout + proc.stderr
     st = state(code)
     assert st["phase"] == "reveal", st["phase"]
+    # The closed round publishes the teaching rubric.
+    assert st["reveal"]["mustCover"] == queue["rubric"]["must_cover"], st["reveal"]
+    assert st["reveal"]["mistakes"] == [
+        {"mistake": "the e2e mistake", "correction": "the e2e correction"}
+    ], st["reveal"]
     by = reveal_by_name(st)
     assert by["Alice"]["correct"] and by["Alice"]["gained"] >= base, by["Alice"]
     assert not by["Bob"]["correct"] and by["Bob"]["gained"] == half, by["Bob"]
