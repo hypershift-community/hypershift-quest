@@ -175,6 +175,42 @@ async function api(path, body) {
   return j;
 }
 
+// draftSaveTimer is the pending debounced draft POST. It lives outside
+// wireAnswerControls because a re-render rebuilds the textarea and would
+// otherwise leave a stale timer racing the new one.
+let draftSaveTimer = null;
+
+// sendDraft persists the open-format draft so a round that expires before
+// the player clicks "lock in" still grades what was written. Typing is not
+// scored and drafts never broadcast, so a failed save is silent. beacon
+// uses sendBeacon for pagehide/visibilitychange, when a normal fetch may be
+// cancelled.
+function sendDraft(beacon) {
+  if (!state || state.phase !== "question" || !draft.key || draft.locked) return;
+  const pid = store.get(LS.player);
+  if (!pid) return;
+  const url = `/api/rooms/${state.code}/draft`;
+  if (beacon && typeof navigator.sendBeacon === "function") {
+    try {
+      navigator.sendBeacon(url, new Blob(
+        [JSON.stringify({ playerId: pid, text: draft.text })],
+        { type: "application/json" }));
+      return;
+    } catch {}
+  }
+  api(url, { playerId: pid, text: draft.text }).catch(() => {});
+}
+
+function saveDraftSoon() {
+  if (draftSaveTimer) clearTimeout(draftSaveTimer);
+  draftSaveTimer = setTimeout(() => { draftSaveTimer = null; sendDraft(false); }, 300);
+}
+
+function flushDraft() {
+  if (draftSaveTimer) { clearTimeout(draftSaveTimer); draftSaveTimer = null; }
+  sendDraft(true);
+}
+
 /* ---------------- join / create ---------------- */
 
 function playerJoinScreen(err) {
@@ -702,6 +738,9 @@ function wireAnswerControls(main, code, playerId) {
       d.text = area.value;
       d.selStart = area.selectionStart;
       d.selEnd = area.selectionEnd;
+      // Autosave: if the round expires before "lock in", the server grades
+      // the saved text rather than scoring the answer as missing.
+      saveDraftSoon();
     };
     area.onfocus = () => { d.focused = true; };
     area.onblur = () => { d.focused = false; };
@@ -716,6 +755,7 @@ function wireAnswerControls(main, code, playerId) {
     }
   }
   if (send) send.onclick = async () => {
+    if (draftSaveTimer) { clearTimeout(draftSaveTimer); draftSaveTimer = null; }
     const t = area ? area.value.trim() : "";
     if (!t) return;
     d.text = t;
@@ -924,6 +964,13 @@ async function boot() {
   }
   render();
 }
+// A tab that is closed, navigated away from, or backgrounded while the
+// player is mid-answer flushes the pending draft: the round may expire
+// before they come back, and what they wrote should still be graded.
+window.addEventListener("pagehide", flushDraft);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") flushDraft();
+});
 boot();
 </script>
 </body>

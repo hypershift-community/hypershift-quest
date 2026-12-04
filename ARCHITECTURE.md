@@ -94,6 +94,7 @@ Routes:
 | GET | `/api/rooms/{code}/state` | none | public state snapshot |
 | GET | `/api/rooms/{code}/events` | none | public state over SSE |
 | POST | `/api/rooms/{code}/answer` | `playerId` in body | lock an answer |
+| POST | `/api/rooms/{code}/draft` | `playerId` in body | autosave an in-progress open-format answer (not a submission) |
 | POST | `/api/rooms/{code}/host/{start,next,end}` | `hostId` | host transitions |
 | POST | `/api/rooms/{code}/host/remove` | `hostId` + `name` | remove a player; may close a live round |
 | POST | `/api/rooms/{code}/solo/{start,next,end}` | `playerId`, solo rooms only | solo transitions |
@@ -215,6 +216,14 @@ applies all recorded grades (ungraded players score zero), advances
 tokens, and reveals. The host can advance out of `grading` without the
 game master; that completes the round with whatever grades exist.
 
+The browser autosaves open-format text to `draft()` as it is typed, and a
+draft is *not* a submission: it does not set `Answered`, so it cannot close
+a round on "everyone answered". When the answering window closes without a
+click — the deadline, or the host skipping the round — `finishQuestion`
+promotes every unanswered player with non-blank draft text to `Answered`
+and marks it `autoSubmitted`, so they are graded on what they wrote. A
+cleared (blank) draft clears the saved text and stays unanswered.
+
 **Solo rooms.** `POST /api/solo` creates a room with `solo = true`. It has
 no host console: the room's single player authorizes `solo/start`,
 `solo/next` and `solo/end` with their own player id, using the same locked
@@ -257,7 +266,10 @@ details keep that from destroying user input:
   multi-select picks, the open-answer text, caret/focus, and whether the
   answer is locked. Re-renders restore all of it. Locked controls are
   rendered disabled from the draft, so a re-render racing the HTTP
-  response cannot re-enable them.
+  response cannot re-enable them. The open-answer text is also autosaved
+  to `/draft` (debounced, and flushed with `sendBeacon` on `pagehide` and
+  `visibilitychange`) so a round that expires before "lock in" grades
+  what was written.
 - **Answered-only skip.** While a question is live, the only state change
   caused by another player locking in is that player's `answered` flag,
   which the UI does not display. `onlyAnswersChanged()` compares the new

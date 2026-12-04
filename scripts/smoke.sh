@@ -19,6 +19,8 @@
 #     room is waiting for nobody; identify rejects a removed credential
 #   - open-format rounds enter the grading phase, grade via the
 #     game-master API, and reveal with feedback
+#   - an autosaved open-format draft is graded when the round expires
+#     before the player locks it in; a cleared draft is not
 #   - timers are per format: mcq's legacy knob does not shorten open
 #     formats, and seconds_per_format overrides them
 #   - a timer left over from an early-closed round cannot close the next
@@ -507,6 +509,57 @@ elif MODE == "open":
     assert players["Smoke Two"]["tile"] == 1, "half credit must not advance"
     print("SMOKE OK (open): grading phase, rubric queue, grades, feedback reveal")
 
+elif MODE == "draft":
+    # The browser autosaves open answers as they are typed. A draft is
+    # not a submission, but when the window closes without a click it
+    # becomes the answer, so a player who ran out of time is graded on
+    # what they wrote.
+    assert q["format"] != "mcq", q["format"]
+    assert q["seconds"] == 7, q["seconds"]
+    DRAFT = "an autosaved explain answer about konnectivity"
+    call(f"/api/rooms/{code}/draft", {"playerId": p1, "text": DRAFT})
+    # A draft does not close the round and never reaches the public state.
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question", st["phase"]
+    assert DRAFT not in json.dumps(st)
+    # The last draft wins, and clearing the textarea clears the draft.
+    call(f"/api/rooms/{code}/draft", {"playerId": p2, "text": "a different take"})
+    call(f"/api/rooms/{code}/draft", {"playerId": p2, "text": "   "})
+    # Let the round timer expire without anyone clicking "lock in".
+    wait = st["deadlineMs"] / 1000.0 + 0.3 - time.time()
+    if wait > 0:
+        time.sleep(wait)
+    give_up = time.time() + 3
+    while time.time() < give_up:
+        st = call(f"/api/rooms/{code}/state")
+        if st["phase"] == "grading":
+            break
+        time.sleep(0.1)
+    assert st["phase"] == "grading", st["phase"]
+    assert DRAFT not in json.dumps(st)
+    gq = call(f"/api/rooms/{code}/grading?hostId={host_id}")
+    subs = {s["playerId"]: s for s in gq["submissions"]}
+    assert subs[p1]["answered"] and subs[p1]["text"] == DRAFT, subs[p1]
+    assert subs[p1]["autoSubmitted"] is True, subs[p1]
+    assert not subs[p2]["answered"] and not subs[p2]["text"], subs[p2]
+    # Drafts close with the round.
+    try:
+        call(f"/api/rooms/{code}/draft", {"playerId": p2, "text": "too late"})
+        sys.exit("draft accepted after the answering window closed")
+    except urllib.error.HTTPError:
+        pass
+    base = gq["question"]["base"]
+    call(f"/api/rooms/{code}/grade", {"hostId": host_id, "playerId": p1,
+        "gained": base, "feedback": "graded from the autosaved draft"})
+    call(f"/api/rooms/{code}/grade", {"hostId": host_id, "playerId": p2,
+        "gained": 0, "feedback": "no answer"})
+    call(f"/api/rooms/{code}/complete-grading", {"hostId": host_id})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal", st["phase"]
+    by = {r["name"]: r for r in st["reveal"]["results"]}
+    assert by["Smoke One"]["correct"], by["Smoke One"]
+    print("SMOKE OK (draft): an autosaved answer is graded when time runs out")
+
 elif MODE == "seconds":
     assert q["format"] == "explain", q["format"]
     assert q["seconds"] == 7, q["seconds"]
@@ -910,6 +963,7 @@ run_phase "$DIR/mcq.toml" mcq
 run_phase "$DIR/multi.toml" multi yes "$DIR/multi-bank"
 run_phase "$DIR/open.toml" open
 run_phase "$DIR/seconds.toml" seconds
+run_phase "$DIR/seconds.toml" draft
 run_phase "$DIR/timer.toml" timer
 run_phase "$DIR/intro.toml" intro
 run_phase "$DIR/intro-remove.toml" intro-remove

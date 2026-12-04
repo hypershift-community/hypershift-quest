@@ -57,6 +57,9 @@ lobby → question → ┬→ reveal → (host: next) → question … → finis
   launcher's external orchestrator — fetches the queue, grades each
   submission in an isolated session, and completes the round, which
   applies scores, advances tiles and reveals with per-player feedback.
+  Open-answer text is autosaved as it is typed; a draft is not a
+  submission, but if the window closes before the player clicks "lock
+  in", the draft is promoted and graded like any other answer.
   The closed round's reveal also publishes the teaching rubric — the
   `must_cover` points and each common mistake with its correction — on
   every screen.
