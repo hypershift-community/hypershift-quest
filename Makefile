@@ -1,4 +1,4 @@
-.PHONY: build vet fmt lint smoke gm-e2e ui-smoke run sync-bank boards
+.PHONY: build vet fmt lint smoke gm-e2e ui-smoke run boards
 
 build:
 	go build .
@@ -32,12 +32,6 @@ ui-smoke:
 
 run:
 	go run .
-
-# Refresh the embedded bank from a HyperShift checkout:
-#   make sync-bank HS_ROOT=/path/to/hs-main
-sync-bank:
-	@test -n "$(HS_ROOT)" || (echo "usage: make sync-bank HS_ROOT=/path/to/hs-main" >&2; exit 1)
-	scripts/sync-bank.sh "$(HS_ROOT)"
 
 # Simulate the party-board candidates against the bank and rebuild
 # design/board-candidates.html (see DESIGN-REVIEW.md, section 2a).

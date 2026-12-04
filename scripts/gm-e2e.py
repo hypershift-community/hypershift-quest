@@ -188,9 +188,8 @@ def start_server():
     with open(cfg, "w") as fh:
         fh.write(
             'addr = "127.0.0.1:%d"\n'
-            '[bank]\npath = "%s"\n'
             '[game]\nrounds = 1\nintro_seconds = 0\nformats = ["explain"]\n'
-            '[game.seconds_per_format]\nexplain = 5\n' % (port, bank_dir)
+            '[game.seconds_per_format]\nexplain = 5\n' % port
         )
 
     binary = os.path.join(WORK, "quest-e2e")
@@ -198,7 +197,7 @@ def start_server():
 
     SERVER_LOG_FH = open(os.path.join(WORK, "server.log"), "w")
     SERVER = subprocess.Popen(
-        [binary, "-config", cfg], cwd=REPO,
+        [binary, "-config", cfg, "-bank", bank_dir], cwd=REPO,
         stdout=SERVER_LOG_FH, stderr=subprocess.STDOUT,
     )
     deadline = time.time() + 15

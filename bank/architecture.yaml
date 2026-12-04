@@ -1,4 +1,4 @@
-# Architecture questions. Schema and conventions: skills/hypershift-quiz/SKILL.md
+# Architecture questions. Schema and conventions: AGENTS.md
 - id: arch-where-cp-runs
   topic: architecture
   depth: 1

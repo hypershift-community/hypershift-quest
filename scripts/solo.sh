@@ -17,7 +17,7 @@
 # when Go is available. With --server URL, the server is assumed to be
 # managed elsewhere: the launcher only attaches.
 #
-# --hs-root defaults to the config's bank.path, like
+# --hs-root defaults to the HYPERSHIFT_ROOT environment variable, like
 # scripts/claude-gamemaster.sh. --no-open only prints the room URL.
 set -euo pipefail
 ORIG_PWD="$PWD"
@@ -95,7 +95,7 @@ if [ -z "$SERVER" ]; then
 fi
 SERVER="${SERVER%/}"
 if [ -z "$HSROOT" ] && [ "$HSROOT_SET" -eq 0 ]; then
-  HSROOT="$(cfg bank.path)"
+  HSROOT="${HYPERSHIFT_ROOT:-}"
 fi
 if [ -n "$HSROOT" ]; then
   [ -d "$HSROOT" ] || { echo "hs-root $HSROOT is not a directory" >&2; exit 2; }

@@ -11,9 +11,8 @@ HyperShift Quest is a Kahoot-style multiplayer quiz server for the
 HyperShift question bank. One host runs a single Go binary on a company
 network; players join from browsers; everyone answers the same timed
 question and races a token across a 24-tile board. The question bank is
-the same one maintained in
-[`openshift/hypershift`](https://github.com/openshift/hypershift) under
-`skills/hypershift-quiz/`.
+canonical in this repository's `bank/` directory; each card cites a file
+in [`openshift/hypershift`](https://github.com/openshift/hypershift).
 
 It is a game-night tool, not a service:
 
@@ -57,7 +56,7 @@ It is a game-night tool, not a service:
                      one fresh headless Claude session per answer
                      (question + rubric + that one answer only)
 
-     question bank:  embedded bank/  or  live [bank].path in a HyperShift checkout
+     question bank:  embedded bank/  or  -bank DIR (live YAML directory)
 ```
 
 The server owns the game. The game master never mutates room state
@@ -69,8 +68,10 @@ browser never talks to a model.
 ### 3.1 Server entrypoint — `main.go`
 
 - Defines `Config` and `defaultConfig`/`loadConfig`: top-level `addr`
-  (default `:8080`), `[bank].path`, `[game]` timers/rounds/formats.
-  `-config <path>` selects a TOML file; `-addr` overrides the address.
+  (default `:8080`) and `[game]` timers/rounds/formats.
+  `-config <path>` selects a TOML file; `-addr` overrides the address and
+  `-bank DIR` loads question YAML from a directory instead of the
+  embedded bank.
 - Embeds `bank/` and `web/app.html` with `go:embed`.
 - Loads the bank once at startup with `LoadBank`, then constructs a `Hub`.
 - Registers the routes below on a `net/http` `ServeMux` and serves with
@@ -119,22 +120,23 @@ Types:
 Loading:
 
 - `LoadBank("")` reads the embedded `bank/` directory.
-- `LoadBank(path)` accepts either a HyperShift checkout root (it derives
-  `skills/hypershift-quiz/questions`) or the questions directory itself.
-  The board is read from the sibling `board.yaml`; `defaultBoard()`
-  supplies the canonical layout when absent.
+- `LoadBank(dir)` reads the YAML files in `dir`, e.g. `bank/` or any
+  directory of question cards. There is no checkout-root detection: the
+  directory must hold the question files itself. The board is read from
+  `board.yaml` in the same directory; `defaultBoard()` supplies the
+  canonical layout when absent.
 - `readBankFS` reads every `*.yaml` in the directory. `board.yaml` is the
   layout; every other file is a list of questions. Questions are sorted by
   id so loading is deterministic.
-- `bank/local.yaml` is community-authored and is never overwritten by
-  `scripts/sync-bank.sh`; the upstream category files are synced copies.
+- `bank/` is canonical and edited here. `bank/local.yaml` holds community
+  cards and nothing syncs or overwrites it.
 
 Deck construction happens per room (`newRoom`): drop unplayable cards,
 apply the `[game].formats` filter, shuffle, then take `[game].rounds`
 (0 or larger than the deck means all). The bank itself is loaded once at
-startup; the deck is fixed when the room is created. Editing a live
-`[bank].path` checkout on disk does not reload the running server —
-restart it, and new rooms use the new bank.
+startup; the deck is fixed when the room is created. Editing `bank/` on
+disk does not reload the running server — rebuild or restart it (or run
+with `-bank bank/`), and new rooms use the new bank.
 
 ### 3.3 Game engine — `game.go`
 
@@ -411,10 +413,10 @@ and/or a test.
     text, caret and focus are kept in the per-round draft; locked controls
     render disabled from that draft; answered-only broadcasts skip the
     full re-render.
-12. **The bank is canonical upstream.** Question files under `bank/`
-    (except `local.yaml`) are synced from `openshift/hypershift`. Cite
-    files and symbols, never line numbers; every question must be
-    answerable from its cited source; every `why` teaches something.
+12. **The bank is canonical here.** Question files under `bank/` are the
+    source of truth and are edited in this repository. Cards cite files
+    and symbols, never line numbers; every question must be answerable
+    from its cited source; every `why` teaches something.
 13. **Multi-correct mcq is an exact set** and its prompt says "Select all
     that apply." This is also what keeps the `multi` wire flag honest.
 
@@ -433,7 +435,6 @@ Chrome is absent.
 | `make smoke` | `scripts/smoke.sh` | engine, HTTP, scoring, solo, timers, no-leak |
 | `make gm-e2e` | `scripts/gm-e2e.py` | orchestrator isolation, evidence, awards, failure handling |
 | `make ui-smoke` | `scripts/ui-smoke.py` | the real page in headless Chrome |
-| `make sync-bank HS_ROOT=…` | `scripts/sync-bank.sh` | refresh the embedded bank from a checkout |
 
 ### 8.1 Bank lint — `scripts/lint-bank.py`
 
@@ -558,12 +559,13 @@ skip message and exits 0.
 
 ## 9. Configuration and operation
 
-Defaults (`quest.toml.example` documents every field):
+Defaults (`quest.toml.example` documents every config field; `-bank` and
+the address overrides are flags):
 
 | Field | Default | Meaning |
 |---|---|---|
 | `addr` | `:8080` | listen address; `-addr` overrides |
-| `[bank].path` | empty | live HyperShift checkout/questions dir; empty = embedded |
+| `-bank DIR` | empty | load question YAML from DIR; empty = embedded `bank/` |
 | `[game].rounds` | `15` | deck size; 0 = all playable questions |
 | `[game].intro_seconds` | `2` | format intro before the answering window; 0 = off |
 | `[game].seconds_per_question` | `30` | mcq timer; legacy fallback |
@@ -613,9 +615,9 @@ assumes a trusted network.
   extend `gm-e2e.py`.
 - Keep the UI to one file with no build step. If a change needs a
   component or a framework, it probably needs a design discussion first.
-- Question changes belong upstream in `openshift/hypershift`; use
-  `bank/local.yaml` for community cards and `scripts/sync-bank.sh` to
-  refresh the embedded copy.
+- Question changes belong in `bank/` in this repository; `bank/local.yaml`
+  is for community cards, and a bad or stale card is a bug to fix here.
+  Source citations still point at `openshift/hypershift`.
 - Prefer small, focused improvements from the roadmap (depth-aware decks,
   a season leaderboard, a container image/manifest, lobby settings, a
   manual grading console) over broad rewrites.

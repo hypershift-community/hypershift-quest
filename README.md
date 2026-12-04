@@ -5,13 +5,12 @@ where players race tokens across the HyperShift Quest board by answering
 questions about HyperShift architecture, networking, CAPI, and the
 OpenShift components HyperShift runs.
 
-The question bank comes from
-[openshift/hypershift](https://github.com/openshift/hypershift)
-(`skills/hypershift-quiz/`): 113 curated, citation-backed questions across
-six categories — architecture, networking, data-plane, control-plane,
-lifecycle, and KubeVirt — each with a source file and a
-why-explanation revealed after the round. The same bank also powers the
-chat-native solo game (`/hypershift-quiz` skill in the HyperShift repo).
+The question bank lives in this repository's `bank/` directory: 120
+curated, citation-backed questions across six categories — architecture,
+networking, data-plane, control-plane, lifecycle, and KubeVirt — each with
+a source file (in
+[openshift/hypershift](https://github.com/openshift/hypershift)) and a
+why-explanation revealed after the round.
 
 ## Quickstart
 
@@ -72,22 +71,15 @@ low-level `scripts/gm` client used by `scripts/game-master.py` defaults
 to `http://localhost:8080` and honors `GM_SERVER`, which the launchers
 set from `addr`.
 
-The interesting bank setting:
-
-```toml
-[bank]
-# Load the question bank live from a local HyperShift checkout —
-# the server then always quizzes whatever branch you have checked out.
-path = "/home/you/code/github.com/openshift/hs-main"
-```
-
-The path accepts either the repository root or the questions directory
-itself. Without it, the bank embedded in the binary is used — keep it
-current with:
+The question bank is `bank/`, embedded in the binary at build time. To load
+the YAML live while editing cards, point the server at the directory:
 
 ```bash
-scripts/sync-bank.sh /path/to/hs-main && go build .
+go run . -bank bank/
 ```
+
+`-bank` is a flag, not a config field, so a checked-in or leftover
+`quest.toml` can never make the server serve an older copy of the bank.
 
 Timers are per format. `seconds_per_question` sets the mcq window (30s
 by default) and is the fallback for unknown formats; the open formats
@@ -210,13 +202,13 @@ or `--no-open` to only print the room URL.
 
 ## Contributing questions
 
-Questions live in and are reviewed with
-[openshift/hypershift](https://github.com/openshift/hypershift) — see
-`skills/hypershift-quiz/SKILL.md` there for the schema and authoring
-rules (cite files and symbols, never line numbers; every question must be
-answerable from its cited source; a wrong question is a bug). This repo
-consumes the bank, and community-authored cards can start life in
-`bank/local.yaml` (never touched by sync) before being upstreamed.
+Question cards live in `bank/` in this repository — see [AGENTS.md](AGENTS.md)
+for the schema and authoring rules (cite files and symbols, never line
+numbers; every question must be answerable from its cited source; a wrong
+question is a bug). Cards cite files in
+[openshift/hypershift](https://github.com/openshift/hypershift), but the
+bank itself is edited and reviewed here. Community-authored cards can
+start life in `bank/local.yaml`.
 
 ## Developing
 
