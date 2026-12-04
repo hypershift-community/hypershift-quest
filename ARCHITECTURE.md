@@ -89,11 +89,13 @@ Routes:
 | GET | `/solo` | none | solo page |
 | POST | `/api/rooms` | none | create a normal room; returns `code` and `hostId` |
 | POST | `/api/solo` | none | create a hostless solo room; returns `code` and `hostId` |
-| POST | `/api/rooms/{code}/join` | none | join during the lobby; returns `playerId` |
+| POST | `/api/rooms/{code}/join` | none | join a normal room until `finished` (solo: lobby only); returns `playerId`, `code` and the canonical name |
+| POST | `/api/rooms/{code}/identify` | `playerId` in body | report whether a player credential is still known (used on SSE reconnect) |
 | GET | `/api/rooms/{code}/state` | none | public state snapshot |
 | GET | `/api/rooms/{code}/events` | none | public state over SSE |
 | POST | `/api/rooms/{code}/answer` | `playerId` in body | lock an answer |
 | POST | `/api/rooms/{code}/host/{start,next,end}` | `hostId` | host transitions |
+| POST | `/api/rooms/{code}/host/remove` | `hostId` + `name` | remove a player; may close a live round |
 | POST | `/api/rooms/{code}/solo/{start,next,end}` | `playerId`, solo rooms only | solo transitions |
 | GET | `/api/rooms/{code}/hostview?hostId=` | host key | state plus correct answer, why, source, rubric |
 | GET | `/api/rooms/{code}/grading?hostId=` | host key | rubric plus every submitted text (grading phase only) |
@@ -169,6 +171,43 @@ later round.
 either closes the round when everyone has answered or broadcasts the new
 snapshot. Once answered, a player cannot answer again in that round.
 
+**Joining, removal and idle players.** Normal rooms accept joins in the
+lobby and during a live round (question, grading or reveal); only
+`finished` rejects them. A newcomer starts at tile 1 with 0 points,
+appears at the end of `order`, and may answer the round already live. A
+mid-round join sets `joinedMidRound` so the partial round is not counted
+as missed. Solo rooms still accept their single player only in the lobby.
+
+The host removes a player by name (`host/remove`, `hostId` + `name`,
+trimmed and matched case-insensitively, like join). Removal is refused in
+a finished room (the podium is final) and in solo rooms. It deletes the
+player under `Room.mu`, drops the name from recorded winners and the
+current reveal, and, when that leaves no winner, `settleWinnerLocked`
+promotes the next remaining finisher. A live `question` closes through
+`finishQuestionLocked` only when the removed player was actually awaited
+(`!Answered && idleRounds < idleSkipRounds`) and answers could be
+accepted right now (intro over, before the deadline): removing an
+already-skipped player must not make an all-idle round look complete, and
+a round is never closed during the format intro.
+
+Public state carries no player ids, so the page also checks its stored
+credential with `POST /identify` on every SSE (re)connect. When the server
+no longer knows that id the page clears its stored identity and
+in-progress answer draft and returns to the join screen (keeping the room
+code prefilled for a rejoin). This is what
+catches a player removed while their laptop slept even if a newcomer has
+since taken the freed name; the name comparison in the snapshot handler is
+only a fast path for the common online removal.
+
+`Player.idleRounds` counts consecutive missed rounds. `countMissedLocked`
+runs when a round closes (`evaluateLocked`, `completeGradingLocked`):
+answering or a mid-round join resets the count, a miss increments it.
+`allAnsweredLocked` stops counting a player at `idleSkipRounds` (2), so a
+closed laptop cannot hold every round to its full timer; the player joins
+the wait again as soon as they answer. A round where every remaining
+player is idle is not closed at round start; it still runs to its timer if
+nobody answers.
+
 **Grading.** mcq rounds grade immediately in `evaluateLocked`. Open
 formats enter `grading`, where the answer texts and rubric are available
 only to host-key callers. `grade()` records one verdict; `completeGrading`
@@ -197,7 +236,14 @@ One file, served for all four routes. The role is chosen from
 - renders the reveal (`why`, source, correctness, feedback, tiles moved,
   and for open rounds the `mustCover` points and `mistake → correction`
   pairs);
-- highlights the current player's row and token by stored name;
+- highlights the current player's row and token by stored name, and on the
+  player page returns to the join screen when the host removed it: it
+  checks the stored player credential with `/identify` on every SSE
+  (re)connect, so a newcomer who took the freed name cannot impersonate
+  the removed player, and it clears the stored identity and in-progress
+  draft;
+- renders a remove button on every host leaderboard row except after the
+  game finishes (`host/remove`);
 - turns full repo-relative file references in question and `why` prose
   into links to `openshift/hypershift` on `main` when the first path
   segment is a known top-level directory (`HS_TOPS`), so partial
@@ -256,6 +302,11 @@ Files: `scripts/game-master.py`, `scripts/gm`,
   applies scores and leaves the reveal up. It **never advances**; the host
   (or solo player) advances from the reveal. `--once` grades one round and
   exits.
+- A player may be removed while a queue is in flight. If a grade POST
+  fails, the orchestrator re-reads the live queue; when that player is no
+  longer in it the grade is treated as moot and the rest of the batch
+  continues, so a removal cannot strand ungraded players. Any other grade
+  failure still aborts with the round left in `grading` for a rerun.
 - `scripts/solo.sh` creates a solo room, starts a local server if needed,
   opens the page, and runs the same orchestrator. A server it started is
   stopped when the run ends; `--server URL` attaches instead.
@@ -295,6 +346,13 @@ Transitions:
 | `reveal` | `finished` | host/solo `next` after a winner or the final round |
 | any | `finished` | host/solo `end` |
 | `finished` | `finished` | `next` is a no-op |
+
+Joins are not a phase transition: normal rooms accept them in every phase
+except `finished` (solo rooms only in the lobby). Host removal is also a
+player-list mutation and is refused in `finished`; when the room is in
+`question` it may close the round through the same `finishQuestionLocked`
+transition an answer uses, but only if the removed player was awaited and
+the answering window was open.
 
 The game ends when the host (or solo player) advances after a player has
 reached tile 24, or after the final deck round. If the room has winners,
@@ -408,7 +466,9 @@ and/or a test.
    locking plan.
 5. **The phase machine is the only way to advance a round.** Host and solo
    actions go through the locked transition methods; the game master
-   posts grades and completes, but never advances.
+   posts grades and completes, but never advances. Host removal may close
+   a live `question` round, but only through `finishQuestionLocked`, the
+   same transition an answer uses.
 6. **Timers are bound to their round and deadline.** A stale timer from an
    early-closed round must not close a later one.
 7. **Scoring is deterministic and server-owned.** For mcq the server
@@ -485,6 +545,13 @@ rounds over HTTP. Modes:
 - `seconds` / `timer` — per-format timers and the stale-round-timer
   regression.
 - `intro` — answers are rejected during the format intro.
+- `messy` — mid-game join at tile 1 with 0 points (and an answer to the
+  live round), auto-skip after two consecutive misses, host removal
+  closing the round when the removed player was the last one awaited,
+  removal refused after the game, an all-idle round not closed by
+  removing an idle player, and `identify` rejecting a removed credential.
+- `intro-remove` — removing the last awaited player during the format
+  intro leaves the round open, because no answer could close it yet.
 - `solo` — one player, player-authorised start/next, no leak, solo
   actions rejected on normal rooms.
 - `solo-launcher` / `solo-autostart` — the launcher attaches to an
@@ -506,6 +573,8 @@ authentication needed. Scenarios:
 - continuous mode: the reveal stays up until the host advances, then the
   podium;
 - an unanswered player is graded zero;
+- a player removed while the grading queue is in flight: their grade is
+  treated as moot and the remaining players still reach the reveal;
 - failure and resume: successful grades are posted, the round stays in
   `grading`, a rerun completes it;
 - stale/fabricated evidence is rejected (or triggers a retry);
@@ -525,7 +594,8 @@ serves the page with a small scenario driver injected before `</body>`,
 proxies `/api` to the Go server, and answers `/events` with one state
 snapshot. Scenarios:
 
-- create a room from the empty host console;
+- create a room from the empty host console and remove a player with the
+  per-row remove button;
 - join as a player, reach the lobby and the format intro;
 - open `/board?code=…` and see the player;
 - start a `/solo` run.
@@ -597,8 +667,8 @@ The launchers read `addr` from the config; `--server URL` overrides.
 
 **Lifecycle and capacity.** Rooms are in memory; the reaper removes rooms
 idle for two hours, and a restart clears everything. There is no hard
-player cap: joining is allowed until the lobby closes, and solo rooms cap
-at one. Practical limits are the full-state broadcast (each answer
+player cap: normal rooms accept joins until the game finishes, solo rooms
+cap at one. Practical limits are the full-state broadcast (each answer
 marshals a snapshot containing all players and pushes it to every
 subscriber; a round with N answers is O(N²) work), the per-client
 full-page re-render on visible changes (answered-only snapshots are

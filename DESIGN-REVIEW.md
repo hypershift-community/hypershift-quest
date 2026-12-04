@@ -75,7 +75,7 @@ do.
 |---|---|---|---|---|
 | F14 | open | **Purely individual and competitive.** With mixed seniority the same experts win every time; the newcomers who most need upskilling finish last, publicly. | No team concept anywhere. | Team mode and huddle rounds (C3, R8). |
 | F15 | open | **Grader feedback is public to the whole room.** "Missed all rubric items" appears on everyone's screen, including the big board. | Reveal results render each player's `feedback` (`web/app.html`); `wirePlayer.LastFeedback` is public. | Private per-player feedback; aggregate on shared screens (C7). |
-| F16 | open | **Late joiners are locked out; a dropped player stalls every round.** No kick, so every round runs to the full timer (180s for code). | `join` rejects outside `lobby`; `allAnsweredLocked` waits for everyone. | Mid-game join, host remove, idle skip (C8). |
+| F16 | done | **Late joiners are locked out; a dropped player stalls every round.** No kick, so every round runs to the full timer (180s for code). | `join` rejected outside `lobby`; `allAnsweredLocked` waited for everyone. | Mid-game joins at tile 1 with 0 points, host `host/remove`, auto-skip after two consecutive misses (C8). |
 | F17 | open | **The host cannot play fairly.** The host console polls `/hostview`, which carries the answers. | Host UI polling. | A "host plays" mode that hides host material until reveal, with the GM handling open rounds. |
 
 ### D. Engineering
@@ -101,7 +101,7 @@ do.
 | C5 | open | Speed bonus. | **Confidence wagering**: bet 1–3 tiles before the reveal. | Metacognition is a proven learning effect, and it is more fun than speed. | Extra input per round; wire field for wager. |
 | C6 | open | No persistence (invariant 9). | Opt-in append-only JSONL results log: card, topic, depth, player (or pseudonym), outcome. | Makes upskilling measurable; generalizes the season leaderboard. | Privacy expectations; invariant 9 needs rewording. |
 | C7 | open | Per-player feedback is public. | Feedback private to each player; shared screens show aggregates ("7/12 covered the CPO→HCCO handoff"). | Psychological safety. | Wire state must split per-player data — conflicts with the single-snapshot broadcast (invariant 4). |
-| C8 | open | Lobby-only joins; no kick. | Mid-game join (start on the median tile), host remove, auto-skip after N unanswered rounds. | Real game nights are messy. | Small state-machine change. |
+| C8 | done | Lobby-only joins; no kick. | Mid-game join at tile 1 with 0 points, host remove by name, auto-skip after two consecutive unanswered rounds. | Real game nights are messy. | Small state-machine change. |
 | C9 | open | Silent grading wait. | While grading runs, show the rubric and (after C4) the anonymized answer gallery. | Turns dead air into the teaching moment. | Depends on C4/F2. |
 | C10 | agreed | Deck order is a hidden shuffle; players have no agency; the board is decorative. | **Party board**: one shared token on a graph board, dice-driven, tiles set format and depth band, the room votes on topic. Full spec in §2a. | Agency, anticipation and shared journey; the board finally matters; lane choice creates a natural catch-up dynamic. | Board schema, SVG rendering, new state-machine steps (roll, fork choice, vote); the bank is thin at depth 3–4 (R14). |
 
@@ -225,7 +225,7 @@ mapped where they fit.
 | R1 | done | Rewrite length-tell mcq distractors; add a lint warning. Done here on 2026-12-04 (36 cards; correct option now longest in 13/47). | F1 |
 | R2 | done | Show `must_cover` at the reveal. | F2 |
 | R3 | open | Private feedback; aggregate on shared screens. | F15, C7 |
-| R4 | open | Fix ties, duplicate names, UTF-8 truncation, `gained` clamp, `crypto/rand` (done); add host "remove player" (open). | F12, F16, F18, F19, F21, F22 |
+| R4 | done | Fix ties, duplicate names, UTF-8 truncation, `gained` clamp, `crypto/rand`, and add the host's "remove player". | F12, F16, F18, F19, F21, F22 |
 | R5 | done | Per-player answer timestamps for the mcq speed bonus. | F11 |
 
 ### Next — game design
@@ -287,4 +287,6 @@ mapped where they fit.
 | 2026-12-04 | — | This repo is the canonical home of the bank: `bank/` is edited directly, and `scripts/sync-bank.sh`/`make sync-bank` plus the `[bank].path` config are removed. A `-bank DIR` server flag replaces `path` for live editing and the tests. Source citations still point at `openshift/hypershift`. | Closes #1. |
 | 2026-12-04 | F2, R2 | The open-round reveal publishes the teaching rubric: `mustCover` and each common mistake as a `mistake → correction` pair, rendered on player, solo, host and board. It stays out of public state until the round closes. | Closes #2. |
 | 2026-12-04 | F11, F12, F18–F22, R5 | The mcq speed bonus uses each player's own answer time (window starts after the intro). Tile-24 ties break on score, with co-winners when still equal. Names are unique case-insensitively, truncation is rune-safe, host/player ids come from `crypto/rand`, and grades above the round base are rejected. | Closes #3 and #4; the host remove-player half of R4 (F16) stays open. |
+| 2026-12-04 | F16, C8, R4 | Messy game nights: normal rooms accept joins until the game finishes, with latecomers at tile 1 and 0 points; the host removes a player by name (`host/remove`, case-insensitive), and removing the last player a live round waits for closes it through the normal transition; a player idle for two consecutive rounds stops counting toward "everyone answered" until they answer again. The removed browser returns to the join screen. | Closes #5. R4, C8 and F16 are done. |
+| 2026-12-04 | F16, C8, R4 | Review follow-ups: removal is refused after the game ends and only closes a live question when an answer could (awaited player, intro over, before the deadline); removing an idle player does not close an all-idle round; dropping a recorded winner promotes the next finisher; the browser re-checks its stored credential (`identify`) on every SSE reconnect, so a reused name cannot impersonate a removed player, and a rejoin cannot inherit the locked answer; the orchestrator treats a grade for a player removed mid-grading as moot and finishes the rest. | Addresses review feedback on #25. |
 | 2026-12-03 | C3, R8 | Teams deferred to a later version; they are the answer for large groups. First version targets up to ~12 players. | |

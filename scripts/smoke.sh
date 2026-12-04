@@ -10,6 +10,13 @@
 #   - duplicate names are rejected and UTF-8 truncation keeps whole runes
 #     (and a malformed join body is rejected as invalid, not nameless)
 #   - a grade above the round's base is rejected
+#   - mid-game joins are accepted, start at tile 1 with 0 points, and can
+#     answer the live round; a player idle for two rounds stops holding
+#     rounds open until they answer again
+#   - the host can remove a player by name, and removing the last player a
+#     live round waits for closes it like an answer; removal is refused
+#     after the game and cannot close a round in the intro or when the
+#     room is waiting for nobody; identify rejects a removed credential
 #   - open-format rounds enter the grading phase, grade via the
 #     game-master API, and reveal with feedback
 #   - timers are per format: mcq's legacy knob does not shorten open
@@ -67,6 +74,16 @@ addr = "127.0.0.1:$PORT"
 intro_seconds = 5
 formats = ["mcq"]
 EOF
+# A short deck with a long enough intro to remove the last awaited player
+# while the question is still unanswerable.
+cat > "$DIR/intro-remove.toml" <<EOF
+addr = "127.0.0.1:$PORT"
+[game]
+intro_seconds = 5
+rounds = 3
+seconds_per_question = 30
+formats = ["mcq"]
+EOF
 # A one-card bank with two correct options, so the multi-select path is
 # exercised deterministically rather than by whichever card the shuffled
 # embedded deck happens to deal.
@@ -111,6 +128,16 @@ addr = "127.0.0.1:$PORT"
 intro_seconds = 0
 rounds = 1
 seconds_per_question = 10
+formats = ["mcq"]
+EOF
+# Six mcq rounds, but every round is closed by answers, removal or the
+# host's next, so the 30s timer never dominates the messy-game-night run.
+cat > "$DIR/messy.toml" <<EOF
+addr = "127.0.0.1:$PORT"
+[game]
+intro_seconds = 0
+rounds = 6
+seconds_per_question = 30
 formats = ["mcq"]
 EOF
 # Nine identical mcq cards: nine full-credit rounds take a player from
@@ -527,6 +554,38 @@ elif MODE == "intro":
     assert not accepted, "answer accepted during the format intro"
     print("SMOKE OK (intro): answers wait for the format intro")
 
+elif MODE == "intro-remove":
+    assert st["phase"] == "question", st["phase"]
+    # Answer round 0 as Smoke Two so only Smoke One starts accumulating
+    # misses. The intro must be over before the answer is accepted.
+    wait = st.get("introUntilMs", 0) / 1000.0 + 0.05 - time.time()
+    if wait > 0:
+        time.sleep(wait)
+    hv = call(f"/api/rooms/{code}/hostview?hostId={host_id}")
+    call(f"/api/rooms/{code}/answer",
+         {"playerId": p2, "optionIds": hv["host"]["correctIds"]})
+    call(f"/api/rooms/{code}/host/next", {"hostId": host_id})  # close round 0
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal" and st["round"] == 0, st["phase"]
+    call(f"/api/rooms/{code}/host/next", {"hostId": host_id})  # round 1
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question" and st["round"] == 1, st["phase"]
+    call(f"/api/rooms/{code}/host/next", {"hostId": host_id})  # both miss
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal" and st["round"] == 1, st["phase"]
+    call(f"/api/rooms/{code}/host/next", {"hostId": host_id})  # round 2
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question" and st["round"] == 2, st["phase"]
+    assert st.get("introUntilMs", 0) > time.time() * 1000, st
+    # Smoke One is idle; Smoke Two is awaited but cannot answer during
+    # the intro. Removing the last awaited player must not close a
+    # question that is not answerable yet.
+    call(f"/api/rooms/{code}/host/remove", {"hostId": host_id, "name": "Smoke Two"})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question", \
+        "removal closed the round during the format intro"
+    print("SMOKE OK (intro-remove): removal waits for the answering window")
+
 elif MODE == "speed":
     assert q["format"] == "mcq", q["format"]
     assert q["seconds"] == 10, q["seconds"]
@@ -575,13 +634,24 @@ elif MODE == "tie":
         assert st["phase"] == "reveal", (rnd, st["phase"])
         if rnd < 8:
             assert all(p["tile"] < 24 for p in st["players"]), (rnd, st["players"])
-        call(f"/api/rooms/{code}/host/next", {"hostId": host_id})
-    st = call(f"/api/rooms/{code}/state")
-    assert st["phase"] == "finished", st["phase"]
+            call(f"/api/rooms/{code}/host/next", {"hostId": host_id})
+    # Final reveal, before the host advances: Smoke Two won the tile tie
+    # on score. Removing the recorded winner must promote the remaining
+    # finisher instead of leaving a winner who is no longer in the room.
     players = {p["name"]: p for p in st["players"]}
     assert players["Smoke One"]["tile"] == 24 and players["Smoke Two"]["tile"] == 24
     assert players["Smoke Two"]["score"] > players["Smoke One"]["score"], players
     assert st["winner"] == "Smoke Two", st.get("winner")
+    call(f"/api/rooms/{code}/host/remove", {"hostId": host_id, "name": "Smoke Two"})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal", st["phase"]
+    assert st["winner"] == "Smoke One", st.get("winner")
+    assert "Smoke Two" not in {p["name"] for p in st["players"]}, st["players"]
+    call(f"/api/rooms/{code}/host/next", {"hostId": host_id})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "finished", st["phase"]
+    players = {p["name"]: p for p in st["players"]}
+    assert players["Smoke One"]["tile"] == 24, players
     print("SMOKE OK (tie): a tile-24 tie is decided on score, not join order")
 
 elif MODE == "names":
@@ -598,6 +668,18 @@ elif MODE == "names":
         sys.exit("a duplicate name differing only in case was accepted")
     except urllib.error.HTTPError as exc:
         assert "already taken" in exc.read().decode("utf-8", "replace")
+    # A name truncated at the byte cap can end in a space. The stored name
+    # is trimmed again so a host remove by that name (which also trims)
+    # matches it.
+    padded = call(f"/api/rooms/{room2['code']}/join",
+                  {"name": "a" * 23 + " more"})["name"]
+    assert padded == "a" * 23, padded
+    st2 = call(f"/api/rooms/{room2['code']}/state")
+    assert padded in {p["name"] for p in st2["players"]}, st2["players"]
+    call(f"/api/rooms/{room2['code']}/host/remove",
+         {"hostId": room2["hostId"], "name": padded})
+    st2 = call(f"/api/rooms/{room2['code']}/state")
+    assert padded not in {p["name"] for p in st2["players"]}, st2["players"]
     # A malformed body is a bad request in its own right, not a missing name.
     try:
         urllib.request.urlopen(urllib.request.Request(
@@ -607,6 +689,145 @@ elif MODE == "names":
     except urllib.error.HTTPError as exc:
         assert "invalid join request" in exc.read().decode("utf-8", "replace")
     print("SMOKE OK (names): UTF-8 truncation keeps runes whole, names are unique")
+
+elif MODE == "messy":
+    assert q["format"] == "mcq", q["format"]
+
+    def correct_now():
+        return call(f"/api/rooms/{code}/hostview?hostId={host_id}")["host"]["correctIds"]
+
+    # Mid-game join: a normal room accepts latecomers while a question is
+    # live. They start at tile 1 with 0 points and can answer that round.
+    late = call(f"/api/rooms/{code}/join", {"name": "Smoke Late"})
+    p3, late_name = late["playerId"], late["name"]
+    assert late_name == "Smoke Late", late
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question", st["phase"]
+    by_name = {p["name"]: p for p in st["players"]}
+    assert by_name["Smoke Late"]["score"] == 0 and by_name["Smoke Late"]["tile"] == 1, by_name
+    ids = correct_now()
+    call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": ids})
+    call(f"/api/rooms/{code}/answer", {"playerId": p2, "optionIds": ids})
+    call(f"/api/rooms/{code}/answer", {"playerId": p3, "optionIds": ids})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal", st["phase"]
+    assert "Smoke Late" in {r["name"] for r in st["reveal"]["results"]}
+
+    # Auto-skip after two consecutive misses. Round 1 closes with one
+    # miss for the latecomer; in round 2 the room must still wait for
+    # them after both active players have answered.
+    call(f"/api/rooms/{code}/host/next", {"hostId": host_id})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question" and st["round"] == 1, st["phase"]
+    ids = correct_now()
+    call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": ids})
+    call(f"/api/rooms/{code}/answer", {"playerId": p2, "optionIds": ids})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question", "one missed round must still be waited for"
+    call(f"/api/rooms/{code}/host/next", {"hostId": host_id})  # miss 1
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal" and st["round"] == 1, st["phase"]
+
+    call(f"/api/rooms/{code}/host/next", {"hostId": host_id})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question" and st["round"] == 2, st["phase"]
+    ids = correct_now()
+    call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": ids})
+    call(f"/api/rooms/{code}/answer", {"playerId": p2, "optionIds": ids})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question", "a player with one miss must still be waited for"
+    call(f"/api/rooms/{code}/host/next", {"hostId": host_id})  # miss 2
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal" and st["round"] == 2, st["phase"]
+
+    # Round 3 closes as soon as the active players answer: two misses
+    # mean the room no longer waits for them (no 30s timer).
+    call(f"/api/rooms/{code}/host/next", {"hostId": host_id})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question" and st["round"] == 3, st["phase"]
+    ids = correct_now()
+    call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": ids})
+    call(f"/api/rooms/{code}/answer", {"playerId": p2, "optionIds": ids})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal" and st["round"] == 3, \
+        "an auto-skipped player still held the round open"
+
+    # Host remove: p2 is the only active player still unanswered when it
+    # is removed, so the round closes exactly as if it had answered.
+    call(f"/api/rooms/{code}/host/next", {"hostId": host_id})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question" and st["round"] == 4, st["phase"]
+    ident = call(f"/api/rooms/{code}/identify", {"playerId": p2})
+    assert ident["name"] == "Smoke Two", ident
+    try:
+        call(f"/api/rooms/{code}/identify", {"playerId": "p-nope"})
+        sys.exit("identify accepted an unknown player id")
+    except urllib.error.HTTPError:
+        pass
+    try:
+        call(f"/api/rooms/{code}/host/remove", {"hostId": "wrong", "name": "Smoke Two"})
+        sys.exit("remove accepted a bad host key")
+    except urllib.error.HTTPError:
+        pass
+    try:
+        call(f"/api/rooms/{code}/host/remove", {"hostId": host_id, "name": "Nobody"})
+        sys.exit("remove accepted an unknown player name")
+    except urllib.error.HTTPError:
+        pass
+    ids = correct_now()
+    call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": ids})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question", "Smoke Two should still hold the round open"
+    call(f"/api/rooms/{code}/host/remove", {"hostId": host_id, "name": "Smoke Two"})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal", \
+        "removing the last unanswered player did not close the round"
+    assert "Smoke Two" not in {p["name"] for p in st["players"]}, st["players"]
+    assert "Smoke Two" not in {r["name"] for r in st["reveal"]["results"]}, \
+        st["reveal"]["results"]
+    try:
+        call(f"/api/rooms/{code}/identify", {"playerId": p2})
+        sys.exit("identify still knew the removed player")
+    except urllib.error.HTTPError:
+        pass
+
+    # The skipped player is back in the rotation once they answer again.
+    call(f"/api/rooms/{code}/host/next", {"hostId": host_id})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "question" and st["round"] == 5, st["phase"]
+    ids = correct_now()
+    call(f"/api/rooms/{code}/answer", {"playerId": p3, "optionIds": ids})
+    call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": ids})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal" and st["round"] == 5, st["phase"]
+    by = {r["name"]: r for r in st["reveal"]["results"]}
+    assert by["Smoke Late"]["correct"], by["Smoke Late"]
+    call(f"/api/rooms/{code}/host/next", {"hostId": host_id})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "finished", st["phase"]
+    try:
+        call(f"/api/rooms/{code}/host/remove", {"hostId": host_id, "name": "Smoke One"})
+        sys.exit("remove accepted after the game finished")
+    except urllib.error.HTTPError:
+        pass
+
+    # An all-idle round is not waiting for anyone, so removing an idle
+    # player must not make it look complete and close it.
+    idle = call("/api/rooms", {})
+    ic, ih = idle["code"], idle["hostId"]
+    call(f"/api/rooms/{ic}/join", {"name": "Idle One"})
+    call(f"/api/rooms/{ic}/join", {"name": "Idle Two"})
+    call(f"/api/rooms/{ic}/host/start", {"hostId": ih})
+    for _ in range(2):
+        call(f"/api/rooms/{ic}/host/next", {"hostId": ih})  # question -> reveal
+        call(f"/api/rooms/{ic}/host/next", {"hostId": ih})  # reveal -> question
+    sti = call(f"/api/rooms/{ic}/state")
+    assert sti["phase"] == "question" and sti["round"] == 2, sti["phase"]
+    call(f"/api/rooms/{ic}/host/remove", {"hostId": ih, "name": "Idle One"})
+    sti = call(f"/api/rooms/{ic}/state")
+    assert sti["phase"] == "question", \
+        "removing an idle player closed an all-idle round"
+    print("SMOKE OK (messy): host remove closes the round, auto-skip, mid-game join")
 
 else:
     assert q["format"] != "mcq", "expected an open-format round"
@@ -691,9 +912,11 @@ run_phase "$DIR/open.toml" open
 run_phase "$DIR/seconds.toml" seconds
 run_phase "$DIR/timer.toml" timer
 run_phase "$DIR/intro.toml" intro
+run_phase "$DIR/intro-remove.toml" intro-remove
 run_phase "$DIR/speed.toml" speed
 run_phase "$DIR/tie.toml" tie yes "$DIR/tie-bank"
 run_phase "$DIR/mcq.toml" names
+run_phase "$DIR/messy.toml" messy
 run_phase "$DIR/solo.toml" solo
 run_phase "$DIR/solo.toml" solo-launcher
 run_phase "$DIR/solo.toml" solo-autostart no

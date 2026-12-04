@@ -12,6 +12,8 @@ covers:
     up until the host advances, then the podium)
   * unanswered players, stale/fabricated evidence, timeouts, and
     failure/resume with partial grades
+  * a player removed while the grading queue is in flight: their grade is
+    treated as moot and the rest of the round still completes
   * adversarial prompt injection content staying inside its own grader
 
 Set RUN_REAL_CLAUDE=1 to run a smaller real-model suite (happy path and
@@ -465,6 +467,36 @@ def scenario_unanswered():
     assert "no answer" in proc.stdout, proc.stdout
 
 
+def scenario_removed_during_grading():
+    code, key, pids = new_room(["Alice", "Bob"])
+    answer(code, pids["Alice"], GOOD + " ALICE-ONLY")
+    answer(code, pids["Bob"], SLEEP_ME + " BOB-ONLY")
+    proc, log = start_gm(code, key, True, "", "removed-grading",
+                         {"FAKE_SLEEP": "2"})
+    try:
+        # Both graders have started, so the queue is fetched and the
+        # grades are not posted yet (Bob's grader is still asleep). Remove
+        # Bob while his grade is in flight.
+        deadline = time.time() + 15
+        while time.time() < deadline and len(read_records(log)) < 2:
+            time.sleep(0.1)
+        assert len(read_records(log)) == 2, "graders did not start"
+        call("/api/rooms/%s/host/remove" % code,
+             {"hostId": key, "name": "Bob"})
+        out, err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert proc.returncode == 0, out + err
+    assert "skipped (removed)" in out, out
+    st = state(code)
+    assert st["phase"] == "reveal", st["phase"]
+    by = reveal_by_name(st)
+    assert by["Alice"]["correct"], by
+    assert "Bob" not in by, by
+
+
 def scenario_fail_resume():
     code, key, pids = new_room(["Alice", "Bob"])
     answer(code, pids["Alice"], GOOD + " ALICE-ONLY")
@@ -621,6 +653,8 @@ def main():
                 ("partial rubric credit", scenario_partial),
                 ("continuous mode (host advances)", scenario_continuous),
                 ("unanswered player", scenario_unanswered),
+                ("player removed during grading",
+                 scenario_removed_during_grading),
                 ("failure and resume", scenario_fail_resume),
                 ("stale evidence", scenario_stale_evidence),
                 ("grader timeout", scenario_timeout),

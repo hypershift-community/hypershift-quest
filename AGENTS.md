@@ -74,8 +74,10 @@ lobby → question → ┬→ reveal → (host: next) → question … → finis
   MCP servers and agents are denied outright. `--once` grades a single
   round and leaves the room at the reveal. In both modes the orchestrator
   **never advances**: it completes the round, leaves the reveal up, and
-  the host advances from the host console. Keep `scripts/gm`, the
-  grading API and the orchestrator in sync.
+  the host advances from the host console. A player removed while a
+  grading queue is in flight is tolerated: a grade posted for that player
+  is treated as moot and the rest of the batch continues. Keep
+  `scripts/gm`, the grading API and the orchestrator in sync.
 - **Solo rooms** (`POST /api/solo`, page `/solo`) reuse the same engine
   with exactly one player and no host console. The room is marked
   `solo`, the player's own id authorises `solo/start`, `solo/next` and
@@ -88,6 +90,20 @@ lobby → question → ┬→ reveal → (host: next) → question … → finis
   not already serving (prebuilt binary when fresh, otherwise `go build`)
   and stops only a server it started; `--server URL` attaches instead.
   The player advances from each reveal with a Continue button.
+- **Messy game nights.** Normal rooms accept joins until the game
+  finishes: a latecomer starts at tile 1 with 0 points and can answer the
+  round already live (solo rooms stay lobby-only). The host removes a
+  player by name with `POST /api/rooms/{code}/host/remove` (`hostId` and
+  `name`, case-insensitive), from the button on each player row. Removal
+  is refused after the game ends, and a live round closes only when the
+  removed player was awaited and answers are being accepted (never during
+  the format intro, and never just because an already-skipped player
+  left). The removed browser returns to the join screen: the page checks
+  its stored player id with `POST /api/rooms/{code}/identify` on every SSE
+  reconnect, because a newcomer can take the freed name. A player who
+  misses `idleSkipRounds` (2) consecutive rounds stops counting toward
+  "everyone answered" until they answer again, so one closed laptop
+  cannot hold every round to its full timer.
 - All transitions happen under `Room.mu`; `broadcast()` sends a **full state
   snapshot** to every SSE subscriber (simple and reconnect-friendly — no
   diffing).
