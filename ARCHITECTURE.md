@@ -194,7 +194,9 @@ One file, served for all four routes. The role is chosen from
 - stores the player id/name and host key in `localStorage`;
 - renders the question card, options/textarea, timer, leaderboard and
   24-tile board with tokens;
-- renders the reveal (`why`, source, correctness, feedback, tiles moved);
+- renders the reveal (`why`, source, correctness, feedback, tiles moved,
+  and for open rounds the `mustCover` points and common-mistake
+  corrections);
 - highlights the current player's row and token by stored name;
 - turns full repo-relative file references in question and `why` prose
   into links to `openshift/hypershift` on `main` when the first path
@@ -348,8 +350,10 @@ There are two views of a room:
   question as `wireQuestion` (topic, depth, format, text, seconds,
   `multi`, and options with their text and original option index; the
   display order is shuffled but ids stay stable), the board,
-  and the reveal after grading. No correct flags, no rubric, no answer
-  texts, no player ids.
+  and the reveal after grading. Before the reveal there are no correct
+  flags, no rubric and no answer texts; once a round is closed its
+  `reveal` also carries the teaching rubric (`mustCover` and the
+  common-mistake corrections). No player ids ever appear.
 - **Host view** (host key): the public state plus `host` with `correct`
   text, `correctIds`, `why`, `source`, and the rubric.
 - **Grading queue** (host key, grading phase only): the question with

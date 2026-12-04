@@ -179,7 +179,7 @@ def call(path, body=None):
             B + path, json.dumps(body).encode(), {"Content-Type": "application/json"}))
     return json.loads(r.read())
 
-LEAKS = ('"correct": true', '"correct":true', '"correctid', '"rubric"', 'answertext')
+LEAKS = ('"correct": true', '"correct":true', '"correctid', '"rubric"', '"mustcover"', '"corrections"', 'answertext')
 
 if MODE == "solo":
     solo = call("/api/solo", {})
@@ -305,7 +305,8 @@ st = call(f"/api/rooms/{code}/state")
 assert st["phase"] == "question", st["phase"]
 q = st["question"]
 blob = json.dumps(st).lower()
-for leak in ('"correct": true', '"correct":true', '"correctid', '"rubric"', 'answertext'):
+for leak in ('"correct": true', '"correct":true', '"correctid', '"rubric"',
+             '"mustcover"', '"corrections"', 'answertext'):
     assert leak not in blob, f"leak in public state: {leak}"
 
 # host-only endpoints reject bad keys
@@ -378,8 +379,11 @@ elif MODE == "open":
     call(f"/api/rooms/{code}/answer", {"playerId": p2, "text": SECRET2})
     st = call(f"/api/rooms/{code}/state")
     assert st["phase"] == "grading", st["phase"]
-    # answer texts must not leak into the public state
+    # answer texts and rubric teaching content must not leak before reveal
     assert SECRET1 not in json.dumps(st) and SECRET2 not in json.dumps(st)
+    blob = json.dumps(st).lower()
+    for leak in ('"mustcover"', '"corrections"', '"rubric"'):
+        assert leak not in blob, f"leak in grading state: {leak}"
 
     gq = call(f"/api/rooms/{code}/grading?hostId={host_id}")
     assert gq["rubric"] and gq["rubric"]["must_cover"], "grading queue lacks rubric"
@@ -398,6 +402,12 @@ elif MODE == "open":
     assert st["phase"] == "reveal", st["phase"]
     rev = st["reveal"]
     assert rev["format"] != "mcq" and not rev["correctIds"]
+    # The closed round now teaches the rubric: every must_cover item, and
+    # the correction for each common mistake, straight from the card.
+    assert rev["mustCover"] == gq["rubric"]["must_cover"], rev.get("mustCover")
+    expected_fixes = [m["correction"] for m in (gq["rubric"].get("common_mistakes") or [])
+                      if m.get("correction")]
+    assert (rev.get("corrections") or []) == expected_fixes, rev.get("corrections")
     by = {r["name"]: r for r in rev["results"]}
     assert by["Smoke One"]["correct"] and by["Smoke One"]["feedback"].startswith("hit 4/4")
     assert not by["Smoke Two"]["correct"] and by["Smoke Two"]["gained"] == base // 2

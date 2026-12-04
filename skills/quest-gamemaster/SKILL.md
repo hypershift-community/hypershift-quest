@@ -127,7 +127,8 @@ automatically; post the proportional point award (0..`base`) as `gained`.
 - If the cited source has drifted and a player is arguably right, award
   full credit, say so in the feedback, and suggest fixing the card in the
   active bank (`bank/` by default, or the directory passed with `-bank`).
-- Never reveal answers or rubrics to players — only the host console and
-  the grading queue see them, and it stays that way.
+- Never reveal answers or rubrics while a round is open — only the host
+  console and the grading queue see them. The server publishes the rubric
+  to the players itself once the round is closed and revealed.
 - If the room state is `question` for a long time, the round may be an
   mcq (auto-graded) — just keep watching.

@@ -103,6 +103,10 @@
   .opt.wrong { background: #4a1d24; border-color: var(--kv); opacity: .8; }
   .why { border-left: 3px solid var(--gold); padding-left: 12px; margin-top: 14px; }
   .why .src { color: var(--dim); font-family: ui-monospace, monospace; font-size: 12px; }
+  .rubric { border-left: 3px solid var(--net); padding-left: 12px; margin-top: 14px; }
+  .rubric h4 { margin: 0 0 4px; font-size: 14px; color: var(--net); }
+  .rubric ul { margin: 0 0 10px; padding-left: 20px; }
+  .rubric li { margin: 3px 0; }
   .srclink { color: var(--arch); overflow-wrap: anywhere; }
   .podium { font-size: 20px; }
   .podium .first { color: var(--gold); font-size: 26px; font-weight: 800; }
@@ -517,9 +521,25 @@ function questionBlock(interactive) {
     questionBody(q, interactive) + "";
   if (state.reveal) {
     html += `<div class="why"><p>${linkify(state.reveal.why)}</p><p class="src">${sourceLine(state.reveal.source)}</p></div>`;
+    html += rubricBlock(state.reveal);
   }
   html += "</div>";
   return html;
+}
+
+// rubricBlock renders the open-round teaching rubric at the reveal: the
+// points a full answer covers, plus the corrections for common mistakes.
+function rubricBlock(rev) {
+  const must = rev.mustCover || [];
+  const fixes = rev.corrections || [];
+  if (!must.length && !fixes.length) return "";
+  let html = `<div class="rubric"><h4>A full answer covers</h4><ul>` +
+    must.map((item) => `<li>${linkify(item)}</li>`).join("") + "</ul>";
+  if (fixes.length) {
+    html += `<h4>Common mistakes, corrected</h4><ul>` +
+      fixes.map((item) => `<li>${linkify(item)}</li>`).join("") + "</ul>";
+  }
+  return html + "</div>";
 }
 
 // answerDraft is the per-room, per-round answer draft. It survives SSE
