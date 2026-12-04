@@ -1,5 +1,7 @@
-# Community cards: EgressIP, Konnectivity publishing and VRRP ingress.
-# These complement the Konnectivity coverage in bank/networking.yaml.
+# Community cards: EgressIP, Konnectivity publishing and VRRP ingress,
+# plus the CPO rollout dependency gate. The networking cards complement
+# the Konnectivity coverage in bank/networking.yaml; the control-plane
+# card complements the CPO lifecycle cards in bank/control-plane.yaml.
 # Source paths are relative to openshift/hypershift.
 
 - id: net-egressip-cncc-platforms
@@ -202,3 +204,48 @@
     Konnectivity and Ignition on Route. So an existing cluster can buy
     tolerance in the guest Network config, but it cannot move the tunnel
     without a new cluster.
+
+- id: cpo-olm-rollout-gated-by-kas
+  topic: control-plane
+  depth: 4
+  format: scenario
+  question: |
+    SREs bump a HostedCluster's spec.controlPlaneReleaseImage to a payload
+    that fixes an OLM bug, but the guest kube-apiserver's own rollout to
+    the new payload is stuck. The olm-operator, catalog-operator and
+    packageserver Deployments in the control plane namespace keep running
+    the old image. SREs ask whether manually deleting an OLM Deployment
+    would make the CPO recreate it with the new image. Explain why the
+    OLM rollout is blocked, what deleting the Deployment would actually
+    do, and lay out the remediation options with the constraint that
+    rules each in or out.
+  rubric:
+    must_cover:
+      - The CPOv2 framework injects kube-apiserver as an implicit dependency of every component except a small exclusion list (etcd, featuregate-generator, the CPO itself, cluster-api, the karpenter components, router, ignition-server, ignition-server-proxy, external-oidc-webhook); the OLM components are not excluded
+      - The dependency is only satisfied when the kube-apiserver ControlPlaneComponent has Available=True and RolloutComplete=True with Status.Version equal to the control-plane release version — KAS merely serving traffic is not enough, it must also have finished its own rollout to the new payload
+      - 'While the dependency is unmet the component''s update is skipped entirely, so the OLM Deployments are never written; the OLM ControlPlaneComponent CRs report RolloutComplete=False with reason WaitingForDependencies and the message Waiting for Dependencies: kube-apiserver'
+      - Deleting the Deployment does not bypass the gate — creating it again is part of the skipped update, so OLM goes from running the old version to not running at all until the gate clears, and is only then recreated with the new image; strictly worse than doing nothing
+      - "Manually patching the Deployment image works while gated because the CPO is not touching the Deployment: with KAS down the replacement pod's availability-prober init container blocks on the guest API, so the old pod keeps serving and the fix is merely pre-staged; if KAS is serving but its component rollout is stuck, the patched rollout completes immediately"
+      - The hypershift.openshift.io/image-overrides annotation on the HCP changes which image the CPO resolves for a component key such as operator-lifecycle-manager, but it does not bypass the dependency gate — it changes what gets written when reconciliation runs, not whether it runs
+      - The durable fix is unblocking the kube-apiserver rollout itself — its ControlPlaneComponent conditions embed the pod-failure diagnosis — because every non-excluded component, kube-controller-manager included, waits behind it
+  common_mistakes:
+    - mistake: Reading "OLM pods still on the old image after the controlPlaneReleaseImage bump" as the CPO failing to reconcile
+      correction: The dependency gate is by design — components that talk to the guest API server must not roll against a KAS that is down or mid-rollout. The signal to read is the OLM ControlPlaneComponent's WaitingForDependencies condition.
+    - mistake: Deleting the OLM Deployment to force the new version
+      correction: Recreating the Deployment happens in the same update path the gate skips. Deletion only removes the running old pods and leaves OLM down until kube-apiserver recovers.
+    - mistake: Expecting the image-overrides annotation to push the fixed image through
+      correction: The annotation overrides the resolved image, not the gate. The OLM Deployment is still not reconciled until kube-apiserver is Available and RolloutComplete at the desired version.
+  source: support/controlplane-component/status.go
+  why: |
+    The gate exists because the alternative is worse: OLM pods carry an
+    availability-prober init container that polls the guest KAS for the
+    operators.coreos.com APIs, so even an ungated rollout would stall with
+    unready pods against a dead KAS. Turning that implicit stall into a
+    visible WaitingForDependencies condition makes "component did not
+    roll" debuggable in one look — and points at the kube-apiserver (or
+    etcd) level as the place to fix. The reconcile skip itself is in
+    support/controlplane-component/controlplane-component.go, and the OLM
+    images come from the control-plane payload via
+    support/imageregistry/imageregistry.go (spec.controlPlaneReleaseImage,
+    falling back to spec.releaseImage), while version-facing values such
+    as RELEASE_VERSION deliberately use the user-facing release image.
