@@ -124,6 +124,7 @@ func main() {
 	mux.HandleFunc("GET /api/rooms/{code}/state", jsonHandler(hub.State))
 	mux.HandleFunc("GET /api/rooms/{code}/events", hub.Events)
 	mux.HandleFunc("POST /api/rooms/{code}/answer", jsonHandler(hub.Answer))
+	mux.HandleFunc("POST /api/rooms/{code}/draft", jsonHandler(hub.Draft))
 	mux.HandleFunc("POST /api/rooms/{code}/host/{action}", jsonHandler(hub.HostAction))
 	mux.HandleFunc("POST /api/rooms/{code}/solo/{action}", jsonHandler(hub.SoloAction))
 	mux.HandleFunc("GET /api/rooms/{code}/hostview", jsonHandler(hub.HostView))

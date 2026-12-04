@@ -176,6 +176,23 @@ func (h *Hub) Answer(r *http.Request) (any, error) {
 	return nil, room.answer(body.PlayerID, optionIDs, body.Text)
 }
 
+// Draft autosaves a player's in-progress open-format answer. It is not a
+// submission; see Room.draft.
+func (h *Hub) Draft(r *http.Request) (any, error) {
+	room, err := h.getRoom(r.PathValue("code"))
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		PlayerID string `json:"playerId"`
+		Text     string `json:"text"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, fmt.Errorf("bad request body")
+	}
+	return nil, room.draft(body.PlayerID, body.Text)
+}
+
 func (h *Hub) HostAction(r *http.Request) (any, error) {
 	room, err := h.getRoom(r.PathValue("code"))
 	if err != nil {
@@ -289,6 +306,7 @@ type Player struct {
 	gradeFeedback  string    // internal: grader feedback shown at reveal
 	idleRounds     int       // internal: consecutive rounds missed; auto-skipped at idleSkipRounds
 	joinedMidRound bool      // internal: joined while a round was live, so that round does not count as missed
+	autoSubmitted  bool      // internal: the round expired and an autosaved draft became the answer
 }
 
 // idleSkipRounds is how many consecutive rounds a player may miss before
@@ -577,6 +595,7 @@ func (r *Room) beginRoundLocked() {
 		p.choice, p.answerText = nil, ""
 		p.answeredAt = time.Time{}
 		p.graded, p.gradeGained, p.gradeFeedback = false, 0, ""
+		p.autoSubmitted = false
 	}
 	r.reveal = nil
 	r.phase = "question"
@@ -658,6 +677,41 @@ func (r *Room) answer(playerID string, optionIDs []int, text string) error {
 	return nil
 }
 
+// draft stores a player's in-progress open-format answer without
+// submitting it. The browser autosaves while the player types, so
+// finishQuestionLocked can promote the text when the window closes even
+// though the player never clicked "lock in". A draft is not a submission:
+// it does not mark the player answered, so it never closes the round on
+// "everyone answered" while others are still typing. An empty or
+// whitespace-only draft clears the saved text.
+func (r *Room) draft(playerID, text string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.touch()
+	if r.phase != "question" {
+		return fmt.Errorf("no question is live")
+	}
+	if !r.introUntil.IsZero() && time.Now().Before(r.introUntil) {
+		return fmt.Errorf("question is not live yet")
+	}
+	p, ok := r.players[playerID]
+	if !ok {
+		return fmt.Errorf("unknown player")
+	}
+	if p.Answered {
+		return fmt.Errorf("answer already locked in")
+	}
+	if r.deck[r.round].Format == "mcq" {
+		return fmt.Errorf("this round has no text answer")
+	}
+	if strings.TrimSpace(text) == "" {
+		p.answerText = ""
+		return nil
+	}
+	p.answerText = truncateUTF8(text, 8000)
+	return nil
+}
+
 // allAnsweredLocked reports whether the room can stop waiting for answers.
 // Players auto-skipped after idleSkipRounds consecutive misses no longer
 // count until they answer again, so one closed laptop cannot hold a round
@@ -732,10 +786,21 @@ func sameChoices(a, b []int) bool {
 func (r *Room) finishQuestionLocked() {
 	if r.deck[r.round].Format == "mcq" {
 		r.evaluateLocked()
-	} else {
-		r.phase = "grading"
-		r.broadcast()
+		return
 	}
+	// An autosaved draft is an answer if the window closed before the
+	// player clicked "lock in". Promote it so they are graded on what
+	// they wrote instead of scoring zero for missing the button. This
+	// also covers a host skipping the round while players are typing.
+	for _, id := range r.order {
+		p := r.players[id]
+		if !p.Answered && strings.TrimSpace(p.answerText) != "" {
+			p.Answered = true
+			p.autoSubmitted = true
+		}
+	}
+	r.phase = "grading"
+	r.broadcast()
 }
 
 // evaluateLocked grades an mcq round, awards points, advances tiles, and
@@ -845,12 +910,13 @@ func (r *Room) gradingQueue(hostID string) (any, error) {
 	}
 	q := r.deck[r.round]
 	type submission struct {
-		PlayerID string `json:"playerId"`
-		Name     string `json:"name"`
-		Answered bool   `json:"answered"`
-		Text     string `json:"text"`
-		Graded   bool   `json:"graded"`
-		Gained   int    `json:"gained"`
+		PlayerID      string `json:"playerId"`
+		Name          string `json:"name"`
+		Answered      bool   `json:"answered"`
+		AutoSubmitted bool   `json:"autoSubmitted"` // an autosaved draft promoted at time-up
+		Text          string `json:"text"`
+		Graded        bool   `json:"graded"`
+		Gained        int    `json:"gained"`
 	}
 	base := q.Depth * 10
 	out := map[string]any{
@@ -869,7 +935,8 @@ func (r *Room) gradingQueue(hostID string) (any, error) {
 		p := r.players[id]
 		subs = append(subs, submission{
 			PlayerID: p.ID, Name: p.Name, Answered: p.Answered,
-			Text: p.answerText, Graded: p.graded, Gained: p.gradeGained,
+			AutoSubmitted: p.autoSubmitted,
+			Text:          p.answerText, Graded: p.graded, Gained: p.gradeGained,
 		})
 	}
 	out["submissions"] = subs
