@@ -1,6 +1,8 @@
 package main
 
 import (
+	cryptorand "crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -8,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // ---------------------------------------------------------------- hub ---
@@ -102,14 +105,14 @@ func (h *Hub) Join(r *http.Request) (any, error) {
 	var body struct {
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" {
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, fmt.Errorf("invalid join request: %v", err)
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
 		return nil, fmt.Errorf("a name is required")
 	}
-	name := body.Name
-	if len(name) > 24 {
-		name = name[:24]
-	}
-	return room.join(name)
+	return room.join(truncateUTF8(name, 24))
 }
 
 func (h *Hub) State(r *http.Request) (any, error) {
@@ -245,20 +248,21 @@ func (h *Hub) HostView(r *http.Request) (any, error) {
 // --------------------------------------------------------------- room ---
 
 type Player struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Score         int    `json:"score"`
-	Tile          int    `json:"tile"`
-	Streak        int    `json:"streak"`
-	Answered      bool   `json:"answered"`
-	LastCorrect   bool   `json:"lastCorrect"`
-	LastGained    int    `json:"lastGained"`
-	LastFeedback  string `json:"lastFeedback,omitempty"`
-	choice        []int  // internal: option indices chosen this round (mcq, sorted set)
-	answerText    string // internal: submitted text (open formats)
-	graded        bool   // internal: grade recorded for this round
-	gradeGained   int    // internal: points awarded by the grader
-	gradeFeedback string // internal: grader feedback shown at reveal
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Score         int       `json:"score"`
+	Tile          int       `json:"tile"`
+	Streak        int       `json:"streak"`
+	Answered      bool      `json:"answered"`
+	LastCorrect   bool      `json:"lastCorrect"`
+	LastGained    int       `json:"lastGained"`
+	LastFeedback  string    `json:"lastFeedback,omitempty"`
+	choice        []int     // internal: option indices chosen this round (mcq, sorted set)
+	answerText    string    // internal: submitted text (open formats)
+	answeredAt    time.Time // internal: when the answer was accepted this round
+	graded        bool      // internal: grade recorded for this round
+	gradeGained   int       // internal: points awarded by the grader
+	gradeFeedback string    // internal: grader feedback shown at reveal
 }
 
 type Room struct {
@@ -279,8 +283,8 @@ type Room struct {
 	board        Board
 	cfg          Config
 	lastActivity time.Time
-	winner       string
-	solo         bool // hostless one-player run; the player drives advancement
+	winners      []string // finishers at tile 24, score tie-break applied
+	solo         bool     // hostless one-player run; the player drives advancement
 }
 
 type revealInfo struct {
@@ -368,6 +372,12 @@ func (r *Room) join(name string) (any, error) {
 	if r.solo && len(r.players) > 0 {
 		return nil, fmt.Errorf("this solo run already has its player")
 	}
+	// The UI highlights "you" by name, so names must identify one player.
+	for _, id := range r.order {
+		if strings.EqualFold(r.players[id].Name, name) {
+			return nil, fmt.Errorf("the name %q is already taken in this room", name)
+		}
+	}
 	id := randomID("p")
 	r.players[id] = &Player{ID: id, Name: name, Tile: 1}
 	r.order = append(r.order, id)
@@ -433,6 +443,7 @@ func (r *Room) beginRoundLocked() {
 	for _, p := range r.players {
 		p.Answered, p.LastCorrect, p.LastGained, p.LastFeedback = false, false, 0, ""
 		p.choice, p.answerText = nil, ""
+		p.answeredAt = time.Time{}
 		p.graded, p.gradeGained, p.gradeFeedback = false, 0, ""
 	}
 	r.reveal = nil
@@ -503,12 +514,10 @@ func (r *Room) answer(playerID string, optionIDs []int, text string) error {
 		if len(text) == 0 {
 			return fmt.Errorf("an answer is required")
 		}
-		if len(text) > 8000 {
-			text = text[:8000]
-		}
-		p.answerText = text
+		p.answerText = truncateUTF8(text, 8000)
 	}
 	p.Answered = true
+	p.answeredAt = time.Now()
 	if r.allAnsweredLocked() {
 		r.finishQuestionLocked()
 	} else {
@@ -576,14 +585,6 @@ func (r *Room) evaluateLocked() {
 	q := r.deck[r.round]
 	correctIDs := correctOptionIDs(q)
 	total := float64(r.cfg.questionSeconds(q.Format))
-	remaining := time.Until(r.deadline).Seconds()
-	if remaining < 0 {
-		remaining = 0
-	}
-	frac := 0.0
-	if total > 0 {
-		frac = remaining / total
-	}
 
 	rev := &revealInfo{Format: "mcq", CorrectIDs: correctIDs, Why: q.Why, Source: q.Source,
 		Results: make([]playerResult, 0, len(r.order))}
@@ -593,7 +594,7 @@ func (r *Room) evaluateLocked() {
 		if p.Answered && sameChoices(p.choice, correctIDs) {
 			p.Streak++
 			base := q.Depth * 10
-			speed := int(float64(base) * 0.5 * frac)
+			speed := int(float64(base) * 0.5 * r.speedFractionLocked(p, total))
 			streakBonus := 2 * p.Streak
 			if streakBonus > 10 {
 				streakBonus = 10
@@ -610,18 +611,65 @@ func (r *Room) evaluateLocked() {
 			if p.Tile > 24 {
 				p.Tile = 24
 			}
-			if p.Tile == 24 && r.winner == "" {
-				r.winner = p.Name
-			}
 		} else {
 			p.Streak = 0
 		}
 		p.LastCorrect, p.LastGained = res.Correct, res.Gained
 		rev.Results = append(rev.Results, res)
 	}
+	r.settleWinnerLocked()
 	r.reveal = rev
 	r.phase = "reveal"
 	r.broadcast()
+}
+
+// speedFractionLocked is the fraction of the answering window still open
+// when the player answered, so the mcq speed bonus rewards each player's
+// own response time. The window runs from the end of the intro to the
+// deadline (total is its length), so the intro never counts. Unanswered or
+// out-of-range players get zero.
+func (r *Room) speedFractionLocked(p *Player, total float64) float64 {
+	if total <= 0 || p.answeredAt.IsZero() {
+		return 0
+	}
+	remaining := r.deadline.Sub(p.answeredAt).Seconds()
+	if remaining <= 0 {
+		return 0
+	}
+	frac := remaining / total
+	if frac > 1 {
+		frac = 1
+	}
+	return frac
+}
+
+// settleWinnerLocked records the players who finished on tile 24 this
+// round. Ties are broken on score: the highest scorer wins, and players
+// still equal share the win (co-winners). Call it after all scores for
+// the round have been applied. Once a win is recorded it never changes,
+// because the room finishes on the next advance.
+func (r *Room) settleWinnerLocked() {
+	if len(r.winners) > 0 {
+		return
+	}
+	best := -1
+	finished := false
+	for _, id := range r.order {
+		if p := r.players[id]; p.Tile >= 24 {
+			finished = true
+			if p.Score > best {
+				best = p.Score
+			}
+		}
+	}
+	if !finished {
+		return
+	}
+	for _, id := range r.order {
+		if p := r.players[id]; p.Tile >= 24 && p.Score == best {
+			r.winners = append(r.winners, p.Name)
+		}
+	}
 }
 
 // gradingQueue exposes the submitted open-format answers with the
@@ -669,8 +717,9 @@ func (r *Room) gradingQueue(hostID string) (any, error) {
 }
 
 // grade records the game master's verdict for one player. gained is the
-// points award (base for full credit, base/2 for half, 0 for a miss);
-// full credit advances the token and feeds the streak.
+// points award (base for full credit, base/2 for half, 0 for a miss) and
+// must not exceed the round's base; full credit advances the token and
+// feeds the streak.
 func (r *Room) grade(hostID, playerID string, gained int, feedback string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -685,15 +734,13 @@ func (r *Room) grade(hostID, playerID string, gained int, feedback string) error
 	if !ok {
 		return fmt.Errorf("unknown player")
 	}
-	if gained < 0 {
-		return fmt.Errorf("gained must be >= 0")
-	}
-	if len(feedback) > 1000 {
-		feedback = feedback[:1000]
+	base := r.deck[r.round].Depth * 10
+	if gained < 0 || gained > base {
+		return fmt.Errorf("gained must be between 0 and the round base %d", base)
 	}
 	p.graded = true
 	p.gradeGained = gained
-	p.gradeFeedback = feedback
+	p.gradeFeedback = truncateUTF8(feedback, 1000)
 	return nil
 }
 
@@ -756,9 +803,6 @@ func (r *Room) completeGradingLocked() {
 				if p.Tile > 24 {
 					p.Tile = 24
 				}
-				if p.Tile == 24 && r.winner == "" {
-					r.winner = p.Name
-				}
 			} else {
 				p.Streak = 0
 			}
@@ -768,6 +812,7 @@ func (r *Room) completeGradingLocked() {
 		p.LastCorrect, p.LastGained, p.LastFeedback = res.Correct, res.Gained, res.Feedback
 		rev.Results = append(rev.Results, res)
 	}
+	r.settleWinnerLocked()
 	r.reveal = rev
 	r.phase = "reveal"
 	r.broadcast()
@@ -795,7 +840,7 @@ func (r *Room) nextLocked() error {
 	default:
 		return fmt.Errorf("nothing to advance")
 	}
-	if r.winner != "" || r.round+1 >= len(r.deck) {
+	if len(r.winners) > 0 || r.round+1 >= len(r.deck) {
 		r.phase = "finished"
 	} else {
 		r.round++
@@ -896,7 +941,7 @@ func (r *Room) stateLocked() map[string]any {
 		Solo:       r.solo,
 		Round:      r.round,
 		TotalRound: len(r.deck),
-		Winner:     r.winner,
+		Winner:     strings.Join(r.winners, " & "),
 		Players:    make([]wirePlayer, 0, len(r.order)),
 		Board:      r.board,
 	}
@@ -1025,16 +1070,40 @@ func (r *Room) broadcast() {
 	for ch := range r.subs {
 		select {
 		case ch <- snapshot:
-		default: // slow consumer; it will catch up via state polling
+		default:
+			// The subscriber is hopelessly behind and its buffer is
+			// full. Drop it from the room and close its stream: the
+			// browser's EventSource reconnects, and the connect-time
+			// snapshot in serveEvents catches it up with one full
+			// state — also after the room's final broadcast, which a
+			// silently dropped snapshot would leave it missing until a
+			// manual reload. Safe under r.mu: every send happens here,
+			// and this path removes the channel before closing it, so
+			// broadcast never touches it again. (Room.close is the only
+			// other closer; it runs as the hub discards the room.)
+			delete(r.subs, ch)
+			close(ch)
 		}
 	}
 }
 
+// randomID returns a credential-style id from crypto/rand. Host and
+// player ids are bearer tokens, so they must not come from a seedable PRNG.
 func randomID(prefix string) string {
-	const hex = "0123456789abcdef"
-	s := prefix + "-"
-	for i := 0; i < 12; i++ {
-		s += string(hex[rand.Intn(16)])
+	var b [6]byte
+	_, _ = cryptorand.Read(b[:]) // never fails on supported platforms
+	return prefix + "-" + hex.EncodeToString(b[:])
+}
+
+// truncateUTF8 returns the longest prefix of s that fits in max bytes
+// without splitting a multi-byte rune.
+func truncateUTF8(s string, max int) string {
+	if len(s) <= max {
+		return s
 	}
-	return s
+	n := max
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

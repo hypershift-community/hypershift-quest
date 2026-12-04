@@ -65,8 +65,8 @@ do.
 | F8 | open | **Two currencies; the decisive one ignores depth and partial knowledge.** Ranking is tile-first; only full credit moves. A depth-1 mcq and a depth-3 scenario both move 2 tiles; 3/4 rubric items moves 0. | `evaluateLocked`, `completeGradingLocked`. | Points-driven movement (C2, R7). |
 | F9 | open | **Open rounds almost never move tokens and they reset streaks.** Full credit requires every item (≈3.8) under time pressure; partial credit sets streak to 0. mcq (with the F1 tell) decides the game. | `completeGradingLocked` `else { p.Streak = 0 }`. | Follows from C2; at minimum, partial credit should not reset the streak. |
 | F10 | open | **The finish line is unreachable in practice.** Tile 1→24 needs ≥8 consecutive full-credit answers out of the default 15 rounds; games end on deck exhaustion. | Movement rules in `ARCHITECTURE.md` §5. | Shorter board, larger moves, or points-driven movement (C2). |
-| F11 | open | **The speed bonus is not per player.** The time fraction is computed once when the round closes, so every correct player gets the same bonus, set by the slowest answerer. | `evaluateLocked` computes `frac` from `time.Until(r.deadline)` at close. | Record per-player answer time, or replace with wagering (C5). |
-| F12 | open | **Ties are broken by join order.** Two players reaching tile 24 in the same round: the earlier joiner wins. | `evaluateLocked` iterates `r.order`, first sets `r.winner`. | Tie-break on score, or declare co-winners. |
+| F11 | done | **The speed bonus is not per player.** The time fraction is computed once when the round closes, so every correct player gets the same bonus, set by the slowest answerer. | `evaluateLocked` computes `frac` from `time.Until(r.deadline)` at close. | Record per-player answer time, or replace with wagering (C5). |
+| F12 | done | **Ties are broken by join order.** Two players reaching tile 24 in the same round: the earlier joiner wins. | `evaluateLocked` iterates `r.order`, first sets `r.winner`. | Tie-break on score, or declare co-winners. |
 | F13 | open | **Pacing has long dead-air stretches.** ~60% of the deck is open format: ~9 rounds of 2–3 minutes silent typing, then grading at 4 concurrent sessions (30 players ≈ 8 batches). | Default timers; `GM_GRADING_CONCURRENCY=4`. | Activity during grading (C9); deck mix control (R10). |
 
 ### C. Team building
@@ -82,11 +82,11 @@ do.
 
 | Id | Status | Flaw | Evidence | Suggested fix |
 |---|---|---|---|---|
-| F18 | open | Duplicate names are allowed; the UI's "you" highlight matches by name. | `join` has no uniqueness check. | Reject or suffix duplicates. |
-| F19 | open | Byte-slicing truncation can produce invalid UTF-8 (emoji/accented names). | `name[:24]`, `text[:8000]`, `feedback[:1000]`. | Truncate on rune boundaries. |
-| F20 | open | Slow-consumer comment claims players "catch up via state polling"; players do not poll. | `broadcast` default branch. | Fix the comment, or resync on a missed sequence number. |
-| F21 | open | IDs are generated with `math/rand`. | `randomID`, `newCodeLocked`. | Use `crypto/rand` for `host-`/`p-` ids. |
-| F22 | open | `grade()` accepts `gained > base`. | `grade`. | Clamp or reject. |
+| F18 | done | Duplicate names are allowed; the UI's "you" highlight matches by name. | `join` has no uniqueness check. | Reject or suffix duplicates. |
+| F19 | done | Byte-slicing truncation can produce invalid UTF-8 (emoji/accented names). | `name[:24]`, `text[:8000]`, `feedback[:1000]`. | Truncate on rune boundaries. |
+| F20 | done | Slow-consumer comment claims players "catch up via state polling"; players do not poll. | `broadcast` default branch. | Fix the comment, or resync on a missed sequence number. |
+| F21 | done | IDs are generated with `math/rand`. | `randomID`, `newCodeLocked`. | Use `crypto/rand` for `host-`/`p-` ids. |
+| F22 | done | `grade()` accepts `gained > base`. | `grade`. | Clamp or reject. |
 | F23 | open | Losing the host process loses the game in progress. | Invariant 9. | Optional room snapshot to disk (R15). |
 | F24 | open | `rounds` and `formats` are server-wide and need a restart to change. | `Config` read at startup. | Per-room lobby settings (R10). |
 
@@ -225,8 +225,8 @@ mapped where they fit.
 | R1 | done | Rewrite length-tell mcq distractors; add a lint warning. Done here on 2026-12-04 (36 cards; correct option now longest in 13/47). | F1 |
 | R2 | done | Show `must_cover` at the reveal. | F2 |
 | R3 | open | Private feedback; aggregate on shared screens. | F15, C7 |
-| R4 | open | Fix ties, duplicate names, UTF-8 truncation, `gained` clamp, `crypto/rand`; add host "remove player". | F12, F16, F18, F19, F21, F22 |
-| R5 | agreed | Per-player answer timestamps for the mcq speed bonus. | F11 |
+| R4 | open | Fix ties, duplicate names, UTF-8 truncation, `gained` clamp, `crypto/rand` (done); add host "remove player" (open). | F12, F16, F18, F19, F21, F22 |
+| R5 | done | Per-player answer timestamps for the mcq speed bonus. | F11 |
 
 ### Next — game design
 
@@ -286,4 +286,5 @@ mapped where they fit.
 | 2026-12-04 | F1, R1 | Fixed the length giveaway in this repo's bank ahead of the party session. Lint now warns on length tells. | The `hs-quest` branch is superseded by this repo and will be deleted. |
 | 2026-12-04 | — | This repo is the canonical home of the bank: `bank/` is edited directly, and `scripts/sync-bank.sh`/`make sync-bank` plus the `[bank].path` config are removed. A `-bank DIR` server flag replaces `path` for live editing and the tests. Source citations still point at `openshift/hypershift`. | Closes #1. |
 | 2026-12-04 | F2, R2 | The open-round reveal publishes the teaching rubric: `mustCover` and each common mistake as a `mistake → correction` pair, rendered on player, solo, host and board. It stays out of public state until the round closes. | Closes #2. |
+| 2026-12-04 | F11, F12, F18–F22, R5 | The mcq speed bonus uses each player's own answer time (window starts after the intro). Tile-24 ties break on score, with co-winners when still equal. Names are unique case-insensitively, truncation is rune-safe, host/player ids come from `crypto/rand`, and grades above the round base are rejected. | Closes #3 and #4; the host remove-player half of R4 (F16) stays open. |
 | 2026-12-03 | C3, R8 | Teams deferred to a later version; they are the answer for large groups. First version targets up to ~12 players. | |
