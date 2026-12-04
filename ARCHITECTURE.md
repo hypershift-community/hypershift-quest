@@ -297,8 +297,8 @@ Transitions:
 | `finished` | `finished` | `next` is a no-op |
 
 The game ends when the host (or solo player) advances after a player has
-reached tile 24, or after the final deck round. If a winner exists, the
-next advance finishes the room; otherwise the final standings rank by
+reached tile 24, or after the final deck round. If the room has winners,
+the next advance finishes the room; otherwise the final standings rank by
 tile, then score.
 
 ## 5. Scoring and movement
@@ -313,10 +313,12 @@ Partial credit scores points but holds position.
   are select-all rounds; the prompt must say "Select all that apply." and
   lint enforces it.
 - `base = depth × 10`.
-- Speed bonus: `int(base × 0.5 × fraction_of_time_remaining)`. The
-  fraction is computed once when the round closes (deadline or everyone
-  answered), so it is a room-level speed component, not a per-player
-  stopwatch.
+- Speed bonus: `int(base × 0.5 × fraction_of_time_remaining)`, where the
+  fraction is that player's own time: how much of the answering window was
+  still open when the server accepted their answer. The window runs from
+  the end of the format intro to the deadline, so the intro never counts.
+  A player answering at the deadline gets no bonus. This is per player;
+  the slowest answerer no longer sets everyone's bonus.
 - Streak bonus: after incrementing the streak, `min(2 × streak, 10)`.
 - Correct: score += base + speed + streak bonus.
 - Wrong: no points, no movement, streak resets.
@@ -325,7 +327,8 @@ Partial credit scores points but holds position.
 
 - The orchestrator computes
   `gained = round(base × items_hit / items_total)` and caps at `base/2`
-  when any common mistake matched. It posts that award and feedback.
+  when any common mistake matched. It posts that award and feedback. The
+  grading API rejects any award above the round's `base`.
 - On `complete-grading`, if `gained >= base` (and `base > 0`) the answer
   is full credit: the server adds the streak bonus to the score, marks
   the result correct, and advances. Otherwise the posted points stand,
@@ -336,9 +339,10 @@ Partial credit scores points but holds position.
 
 - Players start on tile 1.
 - Full credit advances 2 tiles, or 3 while the streak is 3 or more.
-- Tiles are capped at 24. The first player to reach 24 is recorded as
-  `winner`; the room finishes on the next advance (or immediately if the
-  deck is exhausted).
+- Tiles are capped at 24. When one or more players reach 24, the `winners`
+  are recorded after the round is scored: ties on tile are broken on
+  score, and players still equal are co-winners. The room finishes on the
+  next advance (or immediately if the deck is exhausted).
 - `playerResult.Advanced` carries tiles moved for the reveal UI.
 
 ## 6. Wire protocol and answer confidentiality
@@ -353,7 +357,10 @@ There are two views of a room:
   and the reveal after grading. Before the reveal there are no correct
   flags, no rubric and no answer texts; once a round is closed its
   `reveal` also carries the teaching rubric (`mustCover` plus `mistakes`
-  as `mistake → correction` pairs). No player ids ever appear.
+  as `mistake → correction` pairs). No player ids ever appear. Player
+  names are unique within a room (case-insensitive), because the UI
+  identifies "you" by name; `winner` is the display string for the
+  recorded winner(s), joined with `" & "` for co-winners.
 - **Host view** (host key): the public state plus `host` with `correct`
   text, `correctIds`, `why`, `source`, and the rubric.
 - **Grading queue** (host key, grading phase only): the question with

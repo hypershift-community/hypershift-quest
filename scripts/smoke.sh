@@ -5,6 +5,10 @@
 #   - the public state never contains correct-answer information or
 #     other players' answer texts
 #   - mcq rounds auto-grade with correct scoring and tile advancement
+#   - the mcq speed bonus is computed from each player's own answer time
+#   - a tile-24 tie is broken on score, not join order
+#   - duplicate names are rejected and UTF-8 truncation keeps whole runes
+#   - a grade above the round's base is rejected
 #   - open-format rounds enter the grading phase, grade via the
 #     game-master API, and reveal with feedback
 #   - timers are per format: mcq's legacy knob does not shorten open
@@ -98,6 +102,44 @@ addr = "127.0.0.1:$PORT"
 [game]
 intro_seconds = 0
 rounds = 1
+formats = ["mcq"]
+EOF
+cat > "$DIR/speed.toml" <<EOF
+addr = "127.0.0.1:$PORT"
+[game]
+intro_seconds = 0
+rounds = 1
+seconds_per_question = 10
+formats = ["mcq"]
+EOF
+# Nine identical mcq cards: nine full-credit rounds take a player from
+# tile 1 to tile 24, so both players finish in the final round and the
+# tie-break on score is exercised.
+mkdir -p "$DIR/tie-bank"
+for i in 1 2 3 4 5 6 7 8 9; do
+  cat >> "$DIR/tie-bank/tie.yaml" <<EOF
+- id: smoke-tie-$i
+  topic: architecture
+  depth: 1
+  format: mcq
+  question: |
+    Pick the right answer.
+  options:
+    - text: Right
+      correct: true
+    - text: Wrong
+      correct: false
+  source: ARCHITECTURE.md
+  why: |
+    Right is correct and Wrong is not.
+EOF
+done
+cat > "$DIR/tie.toml" <<EOF
+addr = "127.0.0.1:$PORT"
+[game]
+intro_seconds = 0
+rounds = 9
+seconds_per_question = 6
 formats = ["mcq"]
 EOF
 
@@ -298,6 +340,12 @@ code, host_id = room["code"], room["hostId"]
 st0 = call(f"/api/rooms/{code}/state")
 assert st0["players"] == [], f"empty room players is {st0['players']!r}"
 p1 = call(f"/api/rooms/{code}/join", {"name": "Smoke One"})["playerId"]
+# Names identify players in the UI, so duplicates (case-insensitive) are refused.
+try:
+    call(f"/api/rooms/{code}/join", {"name": "smoke one"})
+    sys.exit("a duplicate player name was accepted")
+except urllib.error.HTTPError:
+    pass
 p2 = call(f"/api/rooms/{code}/join", {"name": "Smoke Two"})["playerId"]
 call(f"/api/rooms/{code}/host/start", {"hostId": host_id})
 
@@ -392,6 +440,15 @@ elif MODE == "open":
     base = gq["question"]["base"]
     assert base > 0 and gq["question"]["half"] == base // 2
 
+    # A grader cannot award more than the round's base, and a rejected
+    # grade must not mark the player graded.
+    try:
+        call(f"/api/rooms/{code}/grade", {"hostId": host_id, "playerId": p1,
+            "gained": base + 1, "feedback": "over base"})
+        sys.exit("grade above the round base was accepted")
+    except urllib.error.HTTPError:
+        pass
+
     call(f"/api/rooms/{code}/grade", {"hostId": host_id, "playerId": p1,
         "gained": base, "feedback": "hit 4/4 rubric items"})
     call(f"/api/rooms/{code}/grade", {"hostId": host_id, "playerId": p2,
@@ -465,6 +522,70 @@ elif MODE == "intro":
         assert "not live" in body, body
     assert not accepted, "answer accepted during the format intro"
     print("SMOKE OK (intro): answers wait for the format intro")
+
+elif MODE == "speed":
+    assert q["format"] == "mcq", q["format"]
+    assert q["seconds"] == 10, q["seconds"]
+    hv = call(f"/api/rooms/{code}/hostview?hostId={host_id}")
+    correct_ids = hv["host"]["correctIds"]
+    call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": correct_ids})
+    time.sleep(8.5)  # answer late in the window
+    call(f"/api/rooms/{code}/answer", {"playerId": p2, "optionIds": correct_ids})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "reveal", st["phase"]
+    by = {r["name"]: r for r in st["reveal"]["results"]}
+    assert by["Smoke One"]["correct"] and by["Smoke Two"]["correct"]
+    base = q["depth"] * 10
+    # First correct answer of the round => streak bonus 2; the rest is speed.
+    early = by["Smoke One"]["gained"] - base - 2
+    late = by["Smoke Two"]["gained"] - base - 2
+    assert early > late, (early, late)
+    assert early > 0, early
+    assert late <= base // 10, (late, base)
+    print("SMOKE OK (speed): the mcq speed bonus follows each player's answer time")
+
+elif MODE == "tie":
+    # Nine full-credit rounds take both players to tile 24 in the final
+    # round. Smoke Two (joined second) answers first in round 1 and banks a
+    # larger speed bonus, so its score must win the tile tie: join order,
+    # which would pick Smoke One, must not decide it.
+    for rnd in range(9):
+        st = call(f"/api/rooms/{code}/state")
+        assert st["phase"] == "question", (rnd, st["phase"])
+        hv = call(f"/api/rooms/{code}/hostview?hostId={host_id}")
+        correct_ids = hv["host"]["correctIds"]
+        call(f"/api/rooms/{code}/answer", {"playerId": p2, "optionIds": correct_ids})
+        if rnd == 0:
+            time.sleep(3.5)  # a slower first answer, well inside the 6s window
+        call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": correct_ids})
+        st = call(f"/api/rooms/{code}/state")
+        assert st["phase"] == "reveal", (rnd, st["phase"])
+        if rnd < 8:
+            assert all(p["tile"] < 24 for p in st["players"]), (rnd, st["players"])
+        call(f"/api/rooms/{code}/host/next", {"hostId": host_id})
+    st = call(f"/api/rooms/{code}/state")
+    assert st["phase"] == "finished", st["phase"]
+    players = {p["name"]: p for p in st["players"]}
+    assert players["Smoke One"]["tile"] == 24 and players["Smoke Two"]["tile"] == 24
+    assert players["Smoke Two"]["score"] > players["Smoke One"]["score"], players
+    assert st["winner"] == "Smoke Two", st.get("winner")
+    print("SMOKE OK (tie): a tile-24 tie is decided on score, not join order")
+
+elif MODE == "names":
+    # Truncation cuts on rune boundaries: 2 ASCII bytes + 6 emoji is 26
+    # bytes, so the 24-byte cap lands inside the sixth emoji and must back
+    # off to keep the name valid UTF-8.
+    room2 = call("/api/rooms", {})
+    call(f"/api/rooms/{room2['code']}/join", {"name": "ab" + "🔥" * 6})
+    st2 = call(f"/api/rooms/{room2['code']}/state")
+    assert st2["players"][0]["name"] == "ab" + "🔥" * 5, st2["players"]
+    call(f"/api/rooms/{room2['code']}/join", {"name": "Zoë"})
+    try:
+        call(f"/api/rooms/{room2['code']}/join", {"name": "zoë"})
+        sys.exit("a duplicate name differing only in case was accepted")
+    except urllib.error.HTTPError as exc:
+        assert "already taken" in exc.read().decode("utf-8", "replace")
+    print("SMOKE OK (names): UTF-8 truncation keeps runes whole, names are unique")
 
 else:
     assert q["format"] != "mcq", "expected an open-format round"
@@ -549,6 +670,9 @@ run_phase "$DIR/open.toml" open
 run_phase "$DIR/seconds.toml" seconds
 run_phase "$DIR/timer.toml" timer
 run_phase "$DIR/intro.toml" intro
+run_phase "$DIR/speed.toml" speed
+run_phase "$DIR/tie.toml" tie yes "$DIR/tie-bank"
+run_phase "$DIR/mcq.toml" names
 run_phase "$DIR/solo.toml" solo
 run_phase "$DIR/solo.toml" solo-launcher
 run_phase "$DIR/solo.toml" solo-autostart no

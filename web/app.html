@@ -829,7 +829,7 @@ function finishCard() {
   const rows = (state.players || []).slice().sort((a, b) => b.tile - a.tile || b.score - a.score);
   const winner = state.winner || rows[0]?.name || "—";
   return `<div class="card podium">
-    <p class="muted">first to tile 24 (or best position after the final round)</p>
+    <p class="muted">first to tile 24 (ties broken on score; equal scores share the win)</p>
     <p class="first">🏆 ${esc(winner)}</p>
     ${rows.map((p, i) => `<p>${i + 1}. ${esc(p.name)} — tile ${p.tile}, ${p.score} points</p>`).join("")}
   </div>`;

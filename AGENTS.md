@@ -98,13 +98,16 @@ lobby → question → ┬→ reveal → (host: next) → question … → finis
   clears everything. This is a game-night tool, not a service.
 
 Scoring (tuning knobs, in `evaluateLocked` and `completeGradingLocked`):
-`depth × 10` base; mcq adds up to `+50%` speed bonus (fraction of time
-remaining) — open rounds deliberately have no speed bonus, typing speed is
-not the game; streak bonus `2 × streak` capped at 10. **Full credit**
-(gained ≥ base) advances the token 2 tiles (3 on a 🔥 streak of 3+); partial
-credit scores points only. Open-format points are proportional to the
-rubric items covered (rounded), and any common mistake caps them at half.
-First token to 24 wins, else best position after the deck runs out.
+`depth × 10` base; mcq adds up to `+50%` speed bonus computed from each
+player's own answer time (the fraction of the answering window still open
+when they answered; the format intro does not count) — open rounds
+deliberately have no speed bonus, typing speed is not the game; streak
+bonus `2 × streak` capped at 10. **Full credit** (gained ≥ base) advances
+the token 2 tiles (3 on a 🔥 streak of 3+); partial credit scores points
+only. Open-format points are proportional to the rubric items covered
+(rounded), and any common mistake caps them at half. First token to 24
+wins, with ties broken on score (co-winners if still equal); otherwise
+best position after the deck runs out.
 
 The deck is shuffled and sized by `[game].rounds`; `[game].formats` filters
 it (e.g. `["mcq"]` for an auto-graded-only night — empty means all formats,
