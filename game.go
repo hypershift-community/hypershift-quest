@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -112,7 +113,27 @@ func (h *Hub) Join(r *http.Request) (any, error) {
 	if name == "" {
 		return nil, fmt.Errorf("a name is required")
 	}
-	return room.join(truncateUTF8(name, 24))
+	// Trim again after the byte cap: truncation can end the name in a
+	// space, and remove() matches trimmed names.
+	return room.join(strings.TrimSpace(truncateUTF8(name, 24)))
+}
+
+// Identify reports whether a player credential is still known to the room,
+// and the name it belongs to. The browser calls it on every SSE
+// (re)connect: a removed player must not keep its stored identity just
+// because a newcomer has taken the same name.
+func (h *Hub) Identify(r *http.Request) (any, error) {
+	room, err := h.getRoom(r.PathValue("code"))
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		PlayerID string `json:"playerId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, fmt.Errorf("bad request body")
+	}
+	return room.identify(body.PlayerID)
 }
 
 func (h *Hub) State(r *http.Request) (any, error) {
@@ -411,7 +432,8 @@ func (r *Room) join(name string) (any, error) {
 // remove drops a player by name, for the host console. Names are unique
 // case-insensitively, so a trimmed, case-insensitive match identifies one
 // player. Removing the last player a live round is waiting for closes the
-// round exactly as answer() would, so a departed player cannot stall it.
+// round as an answer would; removal is refused once the game is over, so
+// a stray click cannot rewrite the recorded result.
 func (r *Room) remove(name string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -422,6 +444,9 @@ func (r *Room) remove(name string) error {
 	}
 	if r.solo {
 		return fmt.Errorf("cannot remove players from a solo run")
+	}
+	if r.phase == "finished" {
+		return fmt.Errorf("the game is over")
 	}
 	idx := -1
 	for i, id := range r.order {
@@ -435,35 +460,61 @@ func (r *Room) remove(name string) error {
 	}
 	id := r.order[idx]
 	p := r.players[id]
+	// Only a player the room is actually waiting for can unblock the
+	// round. Removing an already-skipped player must not make an
+	// all-idle round look complete.
+	wasAwaited := !p.Answered && p.idleRounds < idleSkipRounds
 	delete(r.players, id)
 	r.order = append(r.order[:idx], r.order[idx+1:]...)
-	// A removed player must not linger in the standings or in a reveal
-	// that is already up. Recorded winners are a display list, not a
-	// credential, so dropping the name is enough.
-	if len(r.winners) > 0 {
-		kept := r.winners[:0]
-		for _, w := range r.winners {
-			if w != p.Name {
-				kept = append(kept, w)
-			}
-		}
-		r.winners = kept
+	// A removed player must not linger in the standings, in a reveal that
+	// is already up, or as a recorded winner. Recorded winners are a
+	// display list, not a credential, so dropping the name is enough; if
+	// no finisher is left, promote the next one (settleWinnerLocked is a
+	// no-op when nobody remains on tile 24).
+	r.winners = slices.DeleteFunc(r.winners, func(w string) bool { return w == p.Name })
+	if r.phase == "reveal" {
+		// If no finisher is left, promote the next one instead of
+		// leaving the room with a winner who is no longer here.
+		r.settleWinnerLocked()
 	}
 	if r.reveal != nil {
-		kept := r.reveal.Results[:0]
-		for _, res := range r.reveal.Results {
-			if res.Name != p.Name {
-				kept = append(kept, res)
-			}
-		}
-		r.reveal.Results = kept
+		r.reveal.Results = slices.DeleteFunc(r.reveal.Results,
+			func(res playerResult) bool { return res.Name == p.Name })
 	}
-	if r.phase == "question" && r.allAnsweredLocked() {
+	// An answer can only close a live question: never during the format
+	// intro and never after the deadline (the round timer handles that).
+	if wasAwaited && r.phase == "question" && r.answeringOpenLocked() &&
+		r.allAnsweredLocked() {
 		r.finishQuestionLocked()
 		return nil
 	}
 	r.broadcast()
 	return nil
+}
+
+// identify returns the name for a player credential, or an error when the
+// server no longer knows it (the host removed the player, or the room was
+// recreated). The browser uses this on every SSE (re)connect; matching the
+// public player list by name is not enough, because a newcomer may have
+// taken the removed player's name.
+func (r *Room) identify(playerID string) (any, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.players[playerID]
+	if !ok {
+		return nil, fmt.Errorf("unknown player")
+	}
+	return map[string]string{"name": p.Name}, nil
+}
+
+// answeringOpenLocked reports whether answer() would accept a submission
+// right now: the intro is over and the deadline has not passed.
+func (r *Room) answeringOpenLocked() bool {
+	now := time.Now()
+	if !r.introUntil.IsZero() && now.Before(r.introUntil) {
+		return false
+	}
+	return !now.After(r.deadline)
 }
 
 func (r *Room) start() error {

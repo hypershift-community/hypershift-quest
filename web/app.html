@@ -204,6 +204,7 @@ function playerJoinScreen(err) {
       // The server truncates names at a byte cap; use the name it kept so
       // "you" highlighting and removal detection match the public list.
       store.set(LS.player, res.playerId); store.set(LS.name, res.name || who); store.set(LS.code, res.code);
+      draft = { key: "", ids: [], locked: false, text: "" }; // fresh identity, fresh answer
       connect(res.code);
     } catch (e) { playerJoinScreen(e.message); }
   };
@@ -245,22 +246,51 @@ function onlyAnswersChanged(prev, next) {
   return visible(prev) === visible(next);
 }
 
+// dropIdentity forgets the stored player credentials and returns to the
+// join screen, clearing the in-progress draft so a rejoin in the same
+// room and round cannot inherit the removed player's locked answer.
+function dropIdentity() {
+  if (es) { es.close(); es = null; }
+  store.del(LS.player); store.del(LS.name);
+  state = null;
+  draft = { key: "", ids: [], locked: false, text: "" };
+  render();
+}
+
+// verifyIdentity asks the server whether the stored player credential is
+// still in the room. Public state carries no ids, so a name match alone
+// cannot tell a removed player from a newcomer who took the same name.
+// It runs on every SSE (re)connect, which is when a laptop that slept
+// through its removal comes back. A network failure keeps the identity;
+// only a server rejection drops it.
+async function verifyIdentity(code) {
+  const pid = store.get(LS.player);
+  if (!pid) return;
+  let gone = false;
+  try {
+    const r = await fetch(`/api/rooms/${code}/identify`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ playerId: pid }),
+    });
+    gone = !r.ok;
+  } catch { return; }
+  if (gone) dropIdentity();
+}
+
 function connect(code) {
   if (es) es.close();
   es = new EventSource(`/api/rooms/${code}/events`);
+  es.onopen = () => { verifyIdentity(code); };
   es.onmessage = (m) => {
     const prev = state;
     state = JSON.parse(m.data);
-    // The host can remove a player mid-game. Public state carries no
-    // player ids, so identity is the server-canonical, unique name; when
-    // it disappears, drop the stored credentials and go back to join.
+    // The host can remove a player mid-game. The name check is the fast
+    // path; verifyIdentity() is the authoritative credential check and
+    // also covers a newcomer who took the removed player's name.
     const me = store.get(LS.name);
     if (ROLE === "player" && store.get(LS.player) && me &&
         !(state.players || []).some((p) => p.name === me)) {
-      es.close(); es = null;
-      store.del(LS.player); store.del(LS.name);
-      state = null;
-      render();
+      dropIdentity();
       return;
     }
     if (onlyAnswersChanged(prev, state)) return;
@@ -764,7 +794,7 @@ function renderHost(app) {
     ${header(`host console — room <b class="big" style="font-size:24px">${esc(state.code)}</b> · game-master key <code>${esc(store.get(LS.host))}</code>`)}
     <div class="flex2"><div id="main"></div>
     <div>
-      <div class="card"><h3 style="margin-bottom:8px">Players</h3>${leaderboard(true)}
+      <div class="card"><h3 style="margin-bottom:8px">Players</h3>${leaderboard(state.phase !== "finished")}
         <div class="row" style="margin-top:12px">
           ${hostButton("start", "Start game", state.phase === "lobby" && state.players.length > 0)}
           ${hostButton("next", state.phase === "reveal" ? "Next question" : "Skip / next", state.phase === "question" || state.phase === "reveal")}

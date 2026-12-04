@@ -69,6 +69,26 @@ def gm_json(*args):
     return json.loads(gm(*args))
 
 
+def post_grade(player_id, gained, feedback):
+    """Post one grade, tolerating a player removed during grading.
+
+    The host may remove a player while a queue is being graded. That
+    player's grade is then moot: confirm against the live queue instead of
+    parsing the client's error text, and keep grading everyone else. Any
+    other failure still propagates, leaving the round in grading for a
+    rerun.
+    """
+    try:
+        gm("grade", player_id, str(gained), feedback)
+        return True
+    except RuntimeError:
+        live = {s.get("playerId") for s in
+                gm_json("grading").get("submissions") or []}
+        if player_id not in live:
+            return False
+        raise
+
+
 # --------------------------------------------------------------------------
 # grading one answer in an isolated session
 
@@ -298,9 +318,13 @@ def handle_grading():
             continue
         if not submission.get("answered") or \
                 not (submission.get("text") or "").strip():
-            gm("grade", submission["playerId"], "0", "No answer submitted.")
-            print(f"  {submission.get('name')}: 0 pts - no answer",
-                  flush=True)
+            if post_grade(submission["playerId"], 0,
+                          "No answer submitted."):
+                print(f"  {submission.get('name')}: 0 pts - no answer",
+                      flush=True)
+            else:
+                print(f"  {submission.get('name')}: skipped (removed)",
+                      flush=True)
             continue
         todo.append(submission)
 
@@ -339,7 +363,10 @@ def handle_grading():
             if correction and correction not in feedback:
                 feedback += " " + correction
         feedback = feedback[:800]
-        gm("grade", submission["playerId"], str(gained), feedback)
+        if not post_grade(submission["playerId"], gained, feedback):
+            print(f"  {submission.get('name')}: skipped (removed)",
+                  flush=True)
+            continue
         print(f"  {submission.get('name')}: {gained} pts "
               f"({hit}/{len(must)} rubric items, {len(set(matched))} "
               f"mistake(s)) - {feedback}", flush=True)

@@ -8,7 +8,9 @@ Drives the real web/app.html in headless Chrome/Chromium through two flows:
     sending "players": null, which made the host view throw before its
     first render.
   * join a room, start the game, render the question intro, and fall back
-    to the join screen when the host removes the player.
+    to the join screen when the host removes the player — even if a
+    newcomer has taken the removed player's name (the credential check
+    runs on reconnect).
   * open /board?code=... and render the board with its players.
 
 The app is served from a local proxy that also forwards /api to the Go
@@ -325,16 +327,20 @@ PLAYER_DRIVER = DRIVER_HEAD + """
       if (document.querySelector(".opt") || document.getElementById("ans"))
         return mark(false, "answer controls visible during intro");
 
-      // Removing the player mid-game makes the next snapshot drop the
-      // stored identity and return this page to the join screen. The
-      // proxy's SSE connection is one-shot, so drive the real handler
-      // with the fresh state (unless a reconnect already did).
+      // Removing the player mid-game returns this page to the join
+      // screen. A name match alone is not enough: a newcomer can take the
+      // freed name, so the credential check on reconnect must still drop
+      // the old identity.
+      const mine = store.get(LS.player);
       await api(`/api/rooms/${code}/host/remove`, {hostId: host, name: "Player One"});
-      const removed = await api(`/api/rooms/${code}/state`);
-      if (es) es.onmessage({ data: JSON.stringify(removed) });
+      const newcomer = await api(`/api/rooms/${code}/join`, {name: "Player One"});
+      if (newcomer.playerId === mine)
+        return mark(false, "the server reused the removed player id");
+      store.set(LS.player, mine); // the old browser still holds this id
+      await verifyIdentity(code);
       text = document.getElementById("app").innerText || "";
       if (!document.getElementById("go") || !text.includes("Join"))
-        return mark(false, "removed player did not fall back to the join screen");
+        return mark(false, "stale identity survived a same-name newcomer");
       return mark(true, code);
     } catch (e) { return mark(false, String(e)); }
   })();
