@@ -220,7 +220,9 @@ no config field that can point it somewhere else. To edit cards live, start
 the server with `-bank bank/` (or any directory of question YAML); the flag
 is deliberately not in `quest.toml`.
 The solo and game-master launchers take `--hs-root` for grader source
-verification, defaulting to the `HYPERSHIFT_ROOT` environment variable.
+verification, defaulting to the `HYPERSHIFT_ROOT` environment variable. A
+leftover `[bank].path` in `quest.toml` is ignored by the server (it warns)
+but still supplies the checkout for the launchers, with a warning.
 
 Timers are per format. `[game].seconds_per_question` sets the mcq window
 (30s default) and is the fallback for unknown formats; the open formats

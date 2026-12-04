@@ -71,6 +71,17 @@ fi
 if [ -z "$HSROOT" ] && [ "$HSROOT_SET" -eq 0 ]; then
   HSROOT="${HYPERSHIFT_ROOT:-}"
 fi
+# A leftover [bank].path is no longer a server setting. Keep it working
+# for grader source verification and say where the setting moved.
+if [ -z "$HSROOT" ] && [ "$HSROOT_SET" -eq 0 ]; then
+  LEGACY="$(cfg bank.path)"
+  if [ -n "$LEGACY" ]; then
+    echo "warning: quest.toml [bank].path is no longer a server setting;" \
+      "using it for grader source verification only." \
+      "Set HYPERSHIFT_ROOT or pass --hs-root." >&2
+    HSROOT="$LEGACY"
+  fi
+fi
 if [ -n "$HSROOT" ]; then
   [ -d "$HSROOT" ] || { echo "hs-root $HSROOT is not a directory" >&2; exit 2; }
   HSROOT="$(cd "$HSROOT" && pwd)"

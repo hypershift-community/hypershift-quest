@@ -152,11 +152,9 @@ run_phase () {
   PID=""
   B="http://127.0.0.1:$PORT"
   if [ "$START" = "yes" ]; then
-    if [ -n "$BANK" ]; then
-      "$BIN" -config "$CFG" -bank "$BANK" >/dev/null 2>&1 &
-    else
-      "$BIN" -config "$CFG" >/dev/null 2>&1 &
-    fi
+    local args=(-config "$CFG")
+    if [ -n "$BANK" ]; then args+=(-bank "$BANK"); fi
+    "$BIN" "${args[@]}" >/dev/null 2>&1 &
     PID=$!
     trap 'kill $PID 2>/dev/null || true' EXIT
     sleep 1

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"sort"
 	"strings"
@@ -61,6 +62,9 @@ type Tile struct {
 func LoadBank(dir string) ([]Question, Board, string, error) {
 	if dir == "" {
 		qs, b, err := readBankFS(embeddedFS())
+		if err == nil && len(qs) == 0 {
+			err = fmt.Errorf("embedded bank has no questions")
+		}
 		return qs, b, "the embedded bank", err
 	}
 
@@ -71,8 +75,19 @@ func LoadBank(dir string) ([]Question, Board, string, error) {
 	if !st.IsDir() {
 		return nil, Board{}, "", fmt.Errorf("bank dir %s is not a directory", dir)
 	}
+	if _, statErr := fs.Stat(os.DirFS(dir), "board.yaml"); statErr != nil {
+		log.Printf("bank dir %s has no board.yaml; using the default 24-tile board", dir)
+	}
 	qs, b, err := readBankFS(os.DirFS(dir))
-	return qs, b, dir, err
+	if err != nil {
+		return nil, Board{}, "", err
+	}
+	// Refuse an empty bank: the server would start and then panic on the
+	// first round when it indexes the deck.
+	if len(qs) == 0 {
+		return nil, Board{}, "", fmt.Errorf("bank dir %s contains no question YAML files", dir)
+	}
+	return qs, b, dir, nil
 }
 
 func embeddedFS() fs.FS {

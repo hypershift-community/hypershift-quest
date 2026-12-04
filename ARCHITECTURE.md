@@ -134,9 +134,10 @@ Loading:
 Deck construction happens per room (`newRoom`): drop unplayable cards,
 apply the `[game].formats` filter, shuffle, then take `[game].rounds`
 (0 or larger than the deck means all). The bank itself is loaded once at
-startup; the deck is fixed when the room is created. Editing `bank/` on
-disk does not reload the running server — rebuild or restart it (or run
-with `-bank bank/`), and new rooms use the new bank.
+startup; the deck is fixed when the room is created. With the embedded
+bank, editing `bank/` needs a rebuild **and** a restart to take effect;
+with `-bank bank/`, restarting the server reloads the YAML. New rooms use
+the new bank.
 
 ### 3.3 Game engine — `game.go`
 
@@ -227,9 +228,11 @@ Files: `scripts/game-master.py`, `scripts/gm`,
 - `scripts/gm` is the only server client. It wraps `curl` for `state`,
   `grading`, `grade`, `complete` and `next`, using `GM_SERVER`,
   `GM_CODE`, `GM_HOSTID`.
-- `scripts/claude-gamemaster.sh` resolves the server URL and HyperShift
-  checkout from `quest.toml` (or flags), exports `GM_*`, and execs the
-  orchestrator.
+- `scripts/claude-gamemaster.sh` resolves the server URL from `quest.toml`
+  (or `--server`) and the HyperShift checkout from `--hs-root` or the
+  `HYPERSHIFT_ROOT` environment variable, exports `GM_*`, and execs the
+  orchestrator. A leftover `[bank].path` still supplies the checkout, with
+  a warning.
 - `scripts/game-master.py` polls for `grading`. For each unanswered
   submission it starts a fresh headless Claude session with the question,
   source, rubric and **only that answer**. The answer is wrapped in a
