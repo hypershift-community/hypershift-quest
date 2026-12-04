@@ -3,7 +3,8 @@
 
 The orchestrator owns the loop and all server access (through
 scripts/gm). Every open-format submission is graded by its own fresh
-headless Claude session. That session is handed the question, the rubric
+headless grader session -- Claude Code by default, or another CLI chosen
+through scripts/graders.py. That session is handed the question, the rubric
 and *only that player's answer*, so one answer can never colour
 another's grade.
 
@@ -14,10 +15,15 @@ Semantic judgment stays per-answer, while the arithmetic is shared --
 independent sessions therefore cannot drift at the scoring boundaries.
 
 Environment, set by scripts/claude-gamemaster.sh:
-    GM_SERVER, GM_CODE, GM_HOSTID, GM_HS_ROOT, GM_ONCE
+    GM_SERVER, GM_CODE, GM_HOSTID, GM_HS_ROOT, GM_ONCE, GM_CONFIG
+Grader selection (see scripts/graders.py; overrides [grader] in GM_CONFIG):
+    GM_GRADER, GM_MODEL, GM_EFFORT, GM_GRADER_COMMAND
 Optional knobs:
     GM_POLL_SECONDS (3), GM_GRADE_TIMEOUT (180),
-    GM_GRADING_CONCURRENCY (4), GM_MODEL
+    GM_GRADING_CONCURRENCY (4)
+
+`game-master.py --check` validates the grader settings and exits, so a
+launcher can fail before it starts a game.
 """
 
 import json
@@ -31,6 +37,8 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import graders
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GM = os.path.join(REPO, "scripts", "gm")
 
@@ -42,15 +50,17 @@ ONCE = os.environ.get("GM_ONCE", "") == "1"
 POLL = float(os.environ.get("GM_POLL_SECONDS", "3"))
 TIMEOUT = float(os.environ.get("GM_GRADE_TIMEOUT", "180"))
 CONCURRENCY = max(1, int(os.environ.get("GM_GRADING_CONCURRENCY", "4")))
-MODEL = os.environ.get("GM_MODEL", "")
+CONFIG = os.environ.get("GM_CONFIG") or os.path.join(REPO, "quest.toml")
 
-# Run graders outside the repository so Claude Code does not auto-load
-# this project's CLAUDE.md/AGENTS.md into their context, and without the
+# Resolved in main(): the grader settings and their backend.
+SETTINGS = None
+BACKEND = None
+
+# Run graders outside the repository so a grader CLI does not auto-load
+# this project's CLAUDE.md/AGENTS.md into its context, and without the
 # GM_* variables, so the host key never enters a grader's environment.
-GRADER_CWD = tempfile.mkdtemp(prefix="quest-grader-")
+GRADER_CWD = None
 GRADER_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GM_")}
-
-DENY = "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,Glob,Grep"
 
 
 # --------------------------------------------------------------------------
@@ -93,20 +103,24 @@ def post_grade(player_id, gained, feedback):
 # grading one answer in an isolated session
 
 
-def claude_cmd(prompt):
-    cmd = ["claude", "-p", prompt, "--strict-mcp-config",
-           "--output-format", "json"]
-    if MODEL:
-        cmd += ["--model", MODEL]
-    if HS_ROOT:
-        # The grader may read the cited source, nothing else.
-        pattern = "Read(//" + HS_ROOT.lstrip("/") + "/**)"
-        cmd += ["--add-dir", HS_ROOT,
-                "--allowedTools", pattern,
-                "--disallowedTools", DENY]
-    else:
-        cmd += ["--disallowedTools", DENY + ",Read"]
-    return cmd
+def source_root():
+    """The checkout graders may read, or "" when they get no tools."""
+    return HS_ROOT if BACKEND.source_access else ""
+
+
+def run_grader(prompt):
+    """Run one isolated grader session; return the model's final text."""
+    call = BACKEND.invocation(prompt, SETTINGS, source_root())
+    proc = subprocess.run(
+        call.argv, input=call.stdin, cwd=GRADER_CWD,
+        env={**GRADER_ENV, **call.env}, capture_output=True, text=True,
+        timeout=TIMEOUT,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()[:400]
+        raise RuntimeError(
+            f"{BACKEND.name} grader exited {proc.returncode}: {detail}")
+    return BACKEND.result_text(proc.stdout)
 
 
 def build_prompt(question, source, rubric, answer):
@@ -125,8 +139,9 @@ def build_prompt(question, source, rubric, answer):
         },
         ensure_ascii=False, indent=2,
     )
-    if HS_ROOT:
-        source_path = os.path.join(HS_ROOT, source) if source else HS_ROOT
+    hs_root = source_root()
+    if hs_root:
+        source_path = os.path.join(hs_root, source) if source else hs_root
         source_rule = (
             f"If you are unsure whether an item is covered, you may read the "
             f"cited source at {source_path} with the Read tool before "
@@ -260,22 +275,9 @@ def grade_one(submission, question, source, rubric):
     last = None
     for attempt in range(2):
         try:
-            proc = subprocess.run(
-                claude_cmd(prompt + (reminder if attempt else "")),
-                cwd=GRADER_CWD, env=GRADER_ENV, capture_output=True,
-                text=True, timeout=TIMEOUT,
-            )
-            if proc.returncode != 0:
-                detail = (proc.stderr or proc.stdout).strip()[:400]
-                raise RuntimeError(
-                    f"claude exited {proc.returncode}: {detail}")
-            envelope = parse_object(proc.stdout)
-            if envelope.get("is_error"):
-                raise RuntimeError(
-                    "claude reported an error: "
-                    + str(envelope.get("result") or envelope.get("subtype")))
+            text = run_grader(prompt + (reminder if attempt else ""))
             return extract_verdict(
-                parse_object(str(envelope.get("result") or "")),
+                parse_object(text),
                 answer,
                 len(rubric.get("must_cover") or []),
                 len(rubric.get("common_mistakes") or []),
@@ -393,7 +395,29 @@ def print_podium(state):
               flush=True)
 
 
+def load_grader():
+    """Resolve and validate the grader; return an error message or None."""
+    global SETTINGS, BACKEND
+    try:
+        SETTINGS = graders.load_settings(os.environ, CONFIG)
+        BACKEND = graders.resolve(SETTINGS)
+    except graders.ConfigError as exc:
+        return f"grader: {exc}"
+    return None
+
+
 def main():
+    global GRADER_CWD
+    error = load_grader()
+    if error:
+        print(error, file=sys.stderr)
+        return 2
+    if sys.argv[1:] == ["--check"]:
+        print(f"grader: {graders.describe(SETTINGS)}")
+        return 0
+    if sys.argv[1:]:
+        print("usage: game-master.py [--check]", file=sys.stderr)
+        return 2
     if not CODE or not HOSTID:
         print("GM_CODE and GM_HOSTID are required; use "
               "scripts/claude-gamemaster.sh", file=sys.stderr)
@@ -404,15 +428,24 @@ def main():
 
     mode = "one grading round" if ONCE else "until the game ends"
     print(f"Game master: room {CODE} at {SERVER} ({mode})", flush=True)
-    if HS_ROOT:
+    print(f"  grader: {graders.describe(SETTINGS)}", flush=True)
+    if source_root():
         print(f"  source verification: {HS_ROOT}", flush=True)
+    elif HS_ROOT:
+        print(f"  source verification: none (the {BACKEND.name} backend "
+              "cannot confine reads to the checkout, so graders have no "
+              "tools)", flush=True)
     else:
         print("  source verification: none (graders have no tools; "
               "set HYPERSHIFT_ROOT or pass --hs-root to enable it)",
               flush=True)
-    print(f"  isolation: one fresh isolated Claude session per answer, "
+    if BACKEND.name == "command":
+        print("  sandbox: the grader command is responsible for denying "
+              "its tools", flush=True)
+    print(f"  isolation: one fresh isolated grader session per answer, "
           f"up to {CONCURRENCY} at a time", flush=True)
 
+    GRADER_CWD = tempfile.mkdtemp(prefix="quest-grader-")
     try:
         while True:
             state = gm_json("state")

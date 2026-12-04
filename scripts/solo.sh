@@ -9,6 +9,7 @@
 #
 # Usage:
 #   scripts/solo.sh [--config PATH] [--server URL] [--hs-root PATH] [--no-open]
+#                   [--grader claude|pi|command] [--model MODEL] [--effort LEVEL]
 #
 # Without --server, the address comes from --config/quest.toml (default
 # :8080). If that address is already serving, the launcher attaches to it;
@@ -19,6 +20,8 @@
 #
 # --hs-root defaults to the HYPERSHIFT_ROOT environment variable, like
 # scripts/claude-gamemaster.sh. --no-open only prints the room URL.
+# --grader, --model and --effort choose the grader for open-format rounds,
+# as for scripts/claude-gamemaster.sh; they override [grader] in the config.
 set -euo pipefail
 ORIG_PWD="$PWD"
 cd "$(dirname "$0")/.."
@@ -31,10 +34,13 @@ while [ $# -gt 0 ]; do
     --server) SERVER="$2"; shift 2 ;;
     --hs-root) HSROOT="$2"; HSROOT_SET=1; shift 2 ;;
     --no-open) OPEN=0; shift ;;
+    --grader) export GM_GRADER="$2"; shift 2 ;;
+    --model) export GM_MODEL="$2"; shift 2 ;;
+    --effort) export GM_EFFORT="$2"; shift 2 ;;
     -h|--help)
       sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
       exit 0 ;;
-    *) echo "usage: scripts/solo.sh [--config PATH] [--server URL] [--hs-root PATH] [--no-open]" >&2; exit 2 ;;
+    *) echo "usage: scripts/solo.sh [--config PATH] [--server URL] [--hs-root PATH] [--no-open] [--grader NAME] [--model MODEL] [--effort LEVEL]" >&2; exit 2 ;;
   esac
 done
 
@@ -45,14 +51,14 @@ if [ -n "$CONFIG" ]; then
   esac
   [ -f "$CONFIG" ] || { echo "config $CONFIG not found" >&2; exit 2; }
 fi
-CFG_FILE="${CONFIG:-quest.toml}"
+CFG_FILE="${CONFIG:-$REPO/quest.toml}"
 
 command -v curl >/dev/null || { echo "curl is required" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 2; }
-command -v claude >/dev/null || {
-  echo "claude CLI not found in PATH (the solo game master needs it)" >&2
-  exit 2
-}
+# Validate the grader (backend, CLI in PATH, effort level) before starting
+# anything, so a typo never surfaces in the middle of a run.
+export GM_CONFIG="$CFG_FILE"
+python3 "$REPO/scripts/game-master.py" --check >/dev/null || exit 2
 
 WORK="$(mktemp -d)"
 SERVER_PID=""

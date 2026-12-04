@@ -297,8 +297,13 @@ if MODE == "solo":
     print("SMOKE OK (solo): one player, player-authorised start/continue, no leak")
     sys.exit(0)
 
+# Grader settings from the developer's shell must not leak into the smoke:
+# it always grades with the fake claude.
+GRADER_ENV_KEYS = ("GM_GRADER", "GM_MODEL", "GM_EFFORT", "GM_GRADER_COMMAND",
+                   "GM_CONFIG")
+
 def launch_solo(extra):
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k not in GRADER_ENV_KEYS}
     env["PATH"] = FAKE_BIN + ":" + env.get("PATH", "")
     env["FAKE_CLAUDE_LOG"] = PROMPT_LOG
     proc = subprocess.Popen(
@@ -333,7 +338,10 @@ def finish_solo_round(code, name):
 
 if MODE in ("solo-launcher", "solo-autostart"):
     if MODE == "solo-launcher":
-        proc, code, seen = launch_solo(["--server", B, "--no-open"])
+        # --config keeps a developer's quest.toml [grader] out of the run;
+        # with --server its addr is not used.
+        proc, code, seen = launch_solo(["--server", B, "--config", CFG,
+                                        "--no-open"])
     else:
         # No server is listening: the launcher must start one from the
         # supplied config and shut it down when the run ends.
@@ -843,7 +851,9 @@ else:
     half = base // 2
     has_common = bool((gq.get("rubric") or {}).get("common_mistakes"))
 
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("GM_GRADER", "GM_MODEL", "GM_EFFORT"))}
+    env["GM_CONFIG"] = os.devnull
     env["PATH"] = FAKE_BIN + ":" + env.get("PATH", "")
     env["FAKE_CLAUDE_LOG"] = PROMPT_LOG
     proc = subprocess.run(

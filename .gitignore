@@ -1,3 +1,4 @@
 quest.toml
 quest-server
 /dist/
+__pycache__/
