@@ -58,7 +58,8 @@ lobby → question → ┬→ reveal → (host: next) → question … → finis
   submission in an isolated session, and completes the round, which
   applies scores, advances tiles and reveals with per-player feedback.
   The closed round's reveal also publishes the teaching rubric — the
-  `must_cover` points and common-mistake corrections — on every screen.
+  `must_cover` points and each common mistake with its correction — on
+  every screen.
 - **The launcher** (`scripts/claude-gamemaster.sh --code … --host-key …`)
   is an external orchestrator (`scripts/game-master.py`). It polls the
   room through `scripts/gm`; for every submitted answer it runs a fresh

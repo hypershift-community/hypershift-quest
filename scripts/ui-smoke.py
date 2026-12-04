@@ -158,14 +158,15 @@ HOST_DRIVER = DRIVER_HEAD + """
       draft = { key: "", ids: [], locked: false, text: "" };
 
       // An open-round reveal teaches the rubric: the must-cover points and
-      // the corrections for common mistakes come from the reveal object.
+      // each common mistake with its correction come from the reveal object.
       state = { code, phase: "reveal", round: 0, totalRounds: 1,
         question: { format: "explain", multi: false, topic: "data-plane",
           depth: 2, seconds: 120, text: "Explain the flow.", options: [] },
         reveal: { format: "explain", correctIds: [], why: "why it matters",
           source: "control-plane-operator/controllers/x.go",
           mustCover: ["alpha rubric item", "bravo rubric item"],
-          corrections: ["charlie correction"], results: [] } };
+          mistakes: [{ mistake: "delta mistake", correction: "charlie correction" }],
+          results: [] } };
       const rubricReveal = el(questionBlock(false));
       const rubricText = rubricReveal.textContent;
       rubricReveal.remove();
@@ -173,6 +174,7 @@ HOST_DRIVER = DRIVER_HEAD + """
       if (!rubricText.includes("A full answer covers") ||
           !rubricText.includes("alpha rubric item") ||
           !rubricText.includes("bravo rubric item") ||
+          !rubricText.includes("delta mistake") ||
           !rubricText.includes("charlie correction"))
         return mark(false, "open reveal does not render the rubric: " +
                           JSON.stringify(rubricText));

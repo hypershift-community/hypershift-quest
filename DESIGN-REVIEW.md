@@ -285,5 +285,5 @@ mapped where they fit.
 | 2026-12-04 | C10 | Tile lists for all three boards signed off as drafted in `design/boards.py`. | The party-board design is complete. |
 | 2026-12-04 | F1, R1 | Fixed the length giveaway in this repo's bank ahead of the party session. Lint now warns on length tells. | The `hs-quest` branch is superseded by this repo and will be deleted. |
 | 2026-12-04 | — | This repo is the canonical home of the bank: `bank/` is edited directly, and `scripts/sync-bank.sh`/`make sync-bank` plus the `[bank].path` config are removed. A `-bank DIR` server flag replaces `path` for live editing and the tests. Source citations still point at `openshift/hypershift`. | Closes #1. |
-| 2026-12-04 | F2, R2 | The open-round reveal publishes the teaching rubric: `mustCover` and the common-mistake corrections, rendered on player, solo, host and board. It stays out of public state until the round closes. | Closes #2. |
+| 2026-12-04 | F2, R2 | The open-round reveal publishes the teaching rubric: `mustCover` and each common mistake as a `mistake → correction` pair, rendered on player, solo, host and board. It stays out of public state until the round closes. | Closes #2. |
 | 2026-12-03 | C3, R8 | Teams deferred to a later version; they are the answer for large groups. First version targets up to ~12 players. | |

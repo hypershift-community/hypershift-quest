@@ -284,13 +284,13 @@ type Room struct {
 }
 
 type revealInfo struct {
-	Format      string         `json:"format"`
-	CorrectIDs  []int          `json:"correctIds"` // empty for open formats
-	MustCover   []string       `json:"mustCover,omitempty"`
-	Corrections []string       `json:"corrections,omitempty"`
-	Why         string         `json:"why"`
-	Source      string         `json:"source"`
-	Results     []playerResult `json:"results"`
+	Format     string         `json:"format"`
+	CorrectIDs []int          `json:"correctIds"` // empty for open formats
+	MustCover  []string       `json:"mustCover,omitempty"`
+	Mistakes   []Mistake      `json:"mistakes,omitempty"`
+	Why        string         `json:"why"`
+	Source     string         `json:"source"`
+	Results    []playerResult `json:"results"`
 }
 
 type playerResult struct {
@@ -720,11 +720,12 @@ func (r *Room) completeGradingLocked() {
 		Results: make([]playerResult, 0, len(r.order))}
 	// The round is closed: show the teaching rubric now. mcq reveals leave
 	// these empty, and the rubric never reaches the public state earlier.
+	// Copy the slices so the reveal can never mutate the card.
 	if q.Rubric != nil {
-		rev.MustCover = q.Rubric.MustCover
+		rev.MustCover = append([]string(nil), q.Rubric.MustCover...)
 		for _, m := range q.Rubric.CommonMistakes {
 			if m.Correction != "" {
-				rev.Corrections = append(rev.Corrections, m.Correction)
+				rev.Mistakes = append(rev.Mistakes, m)
 			}
 		}
 	}

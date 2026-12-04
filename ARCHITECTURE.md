@@ -195,8 +195,8 @@ One file, served for all four routes. The role is chosen from
 - renders the question card, options/textarea, timer, leaderboard and
   24-tile board with tokens;
 - renders the reveal (`why`, source, correctness, feedback, tiles moved,
-  and for open rounds the `mustCover` points and common-mistake
-  corrections);
+  and for open rounds the `mustCover` points and `mistake → correction`
+  pairs);
 - highlights the current player's row and token by stored name;
 - turns full repo-relative file references in question and `why` prose
   into links to `openshift/hypershift` on `main` when the first path
@@ -352,8 +352,8 @@ There are two views of a room:
   display order is shuffled but ids stay stable), the board,
   and the reveal after grading. Before the reveal there are no correct
   flags, no rubric and no answer texts; once a round is closed its
-  `reveal` also carries the teaching rubric (`mustCover` and the
-  common-mistake corrections). No player ids ever appear.
+  `reveal` also carries the teaching rubric (`mustCover` plus `mistakes`
+  as `mistake → correction` pairs). No player ids ever appear.
 - **Host view** (host key): the public state plus `host` with `correct`
   text, `correctIds`, `why`, `source`, and the rubric.
 - **Grading queue** (host key, grading phase only): the question with
