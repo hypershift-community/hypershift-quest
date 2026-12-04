@@ -106,7 +106,7 @@ func (h *Hub) Join(r *http.Request) (any, error) {
 		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		return nil, fmt.Errorf("a name is required")
+		return nil, fmt.Errorf("invalid join request: %v", err)
 	}
 	name := strings.TrimSpace(body.Name)
 	if name == "" {
@@ -1071,9 +1071,18 @@ func (r *Room) broadcast() {
 		select {
 		case ch <- snapshot:
 		default:
-			// Subscriber is behind and its buffer is full. Drop this
-			// snapshot: every message is a full state, so the next one
-			// it receives (or the reconnect snapshot) is enough.
+			// The subscriber is hopelessly behind and its buffer is
+			// full. Drop it from the room and close its stream: the
+			// browser's EventSource reconnects, and the connect-time
+			// snapshot in serveEvents catches it up with one full
+			// state — also after the room's final broadcast, which a
+			// silently dropped snapshot would leave it missing until a
+			// manual reload. Safe under r.mu: every send happens here,
+			// and this path removes the channel before closing it, so
+			// broadcast never touches it again. (Room.close is the only
+			// other closer; it runs as the hub discards the room.)
+			delete(r.subs, ch)
+			close(ch)
 		}
 	}
 }

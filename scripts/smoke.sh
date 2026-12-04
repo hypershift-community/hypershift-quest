@@ -8,6 +8,7 @@
 #   - the mcq speed bonus is computed from each player's own answer time
 #   - a tile-24 tie is broken on score, not join order
 #   - duplicate names are rejected and UTF-8 truncation keeps whole runes
+#     (and a malformed join body is rejected as invalid, not nameless)
 #   - a grade above the round's base is rejected
 #   - open-format rounds enter the grading phase, grade via the
 #     game-master API, and reveal with feedback
@@ -448,6 +449,9 @@ elif MODE == "open":
         sys.exit("grade above the round base was accepted")
     except urllib.error.HTTPError:
         pass
+    subs = {s["playerId"]: s for s in
+            call(f"/api/rooms/{code}/grading?hostId={host_id}")["submissions"]}
+    assert subs[p1]["graded"] is False, "a rejected grade marked the player graded"
 
     call(f"/api/rooms/{code}/grade", {"hostId": host_id, "playerId": p1,
         "gained": base, "feedback": "hit 4/4 rubric items"})
@@ -529,7 +533,12 @@ elif MODE == "speed":
     hv = call(f"/api/rooms/{code}/hostview?hostId={host_id}")
     correct_ids = hv["host"]["correctIds"]
     call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": correct_ids})
-    time.sleep(8.5)  # answer late in the window
+    # Answer late in the window, anchored to the round deadline rather
+    # than a fixed sleep from an unknown point, so a slow runner cannot
+    # push the answer past the wire.
+    wait = st["deadlineMs"] / 1000.0 - 1.0 - time.time()
+    if wait > 0:
+        time.sleep(wait)
     call(f"/api/rooms/{code}/answer", {"playerId": p2, "optionIds": correct_ids})
     st = call(f"/api/rooms/{code}/state")
     assert st["phase"] == "reveal", st["phase"]
@@ -556,7 +565,11 @@ elif MODE == "tie":
         correct_ids = hv["host"]["correctIds"]
         call(f"/api/rooms/{code}/answer", {"playerId": p2, "optionIds": correct_ids})
         if rnd == 0:
-            time.sleep(3.5)  # a slower first answer, well inside the 6s window
+            # A slower first answer for Smoke One, anchored to the round
+            # deadline so a slow runner cannot push it past the wire.
+            wait = st["deadlineMs"] / 1000.0 - 0.75 - time.time()
+            if wait > 0:
+                time.sleep(wait)
         call(f"/api/rooms/{code}/answer", {"playerId": p1, "optionIds": correct_ids})
         st = call(f"/api/rooms/{code}/state")
         assert st["phase"] == "reveal", (rnd, st["phase"])
@@ -585,6 +598,14 @@ elif MODE == "names":
         sys.exit("a duplicate name differing only in case was accepted")
     except urllib.error.HTTPError as exc:
         assert "already taken" in exc.read().decode("utf-8", "replace")
+    # A malformed body is a bad request in its own right, not a missing name.
+    try:
+        urllib.request.urlopen(urllib.request.Request(
+            B + f"/api/rooms/{room2['code']}/join", b"{not json",
+            {"Content-Type": "application/json"}))
+        sys.exit("a malformed join body was accepted")
+    except urllib.error.HTTPError as exc:
+        assert "invalid join request" in exc.read().decode("utf-8", "replace")
     print("SMOKE OK (names): UTF-8 truncation keeps runes whole, names are unique")
 
 else:
